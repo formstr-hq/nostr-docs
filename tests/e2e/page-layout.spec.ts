@@ -405,3 +405,22 @@ test("new documents use the app font until a document font is chosen", async ({
   await page.getByRole("option", { name: "Georgia" }).click();
   await expect(paragraph).toHaveCSS("font-family", /^"?Georgia"?, -apple-system/);
 });
+
+test("page view fits page sheets to a phone screen", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginAsGuest(page);
+  await typeIntoEditor(page, "Phone page body");
+
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Page view" }).click();
+  // A second sheet switches the editor to real page containers.
+  await page.getByRole("button", { name: "Add page" }).click();
+  await expect(page.locator("[data-pages-page]")).toHaveCount(2);
+
+  // Phones default to the responsive layout: every sheet stays on screen.
+  for (const sheet of await page.locator("[data-pages-page]").all()) {
+    const box = await sheet.boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+  }
+});

@@ -8,14 +8,23 @@ export type PageViewMode = "fixed" | "responsive";
 
 const STORAGE_KEY = "formstr:page-view-mode";
 
+/** Below this width a real page sheet can't be shown without side-scrolling. */
+const NARROW_VIEWPORT_PX = 900;
+
+/**
+ * Saved preference, else fixed on wide screens and responsive on phones, where
+ * a fixed sheet would need sideways panning for every line.
+ */
 export function loadPageViewMode(): PageViewMode {
   try {
-    return localStorage.getItem(STORAGE_KEY) === "responsive"
-      ? "responsive"
-      : "fixed";
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved === "responsive" || saved === "fixed") return saved;
   } catch {
-    return "fixed";
+    // Storage unavailable — fall through to the viewport default.
   }
+  return typeof window !== "undefined" && window.innerWidth < NARROW_VIEWPORT_PX
+    ? "responsive"
+    : "fixed";
 }
 
 export function savePageViewMode(mode: PageViewMode): void {

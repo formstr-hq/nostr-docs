@@ -416,7 +416,12 @@ export function DocEditorSurface({
             sx={{
               display: "flex",
               flexDirection: "column",
-              alignItems: "center",
+              // Stretch, don't center: centering shrink-wraps the editor to the
+              // sheet's natural width, so on narrow screens the sheets overflow
+              // both edges and responsive mode can't fit them. Each page's
+              // wrapper centers (or, in fixed mode, scrolls) its own sheet.
+              alignItems: "stretch",
+              minWidth: 0,
               gap: 3,
               py: { xs: 1, sm: 2 },
               bgcolor: (theme) =>
