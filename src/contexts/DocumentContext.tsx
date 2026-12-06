@@ -21,7 +21,11 @@ import {
   markBroadcast,
   type LocalStoredEvent,
 } from "../lib/localStore";
-import { DOCUMENT_KINDS, KIND_RICH_DOCUMENT } from "../nostr/kinds";
+import {
+  DOCUMENT_KINDS,
+  KIND_RICH_DOCUMENT,
+  upgradedDocumentAddress,
+} from "../nostr/kinds";
 import { fetchAllDocuments } from "../nostr/fetchFile";
 import { fetchDeleteRequests } from "../nostr/fetchDelete";
 import { publishEvent } from "../nostr/publish";
@@ -238,6 +242,10 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
       [...documents.entries()]
         .filter(([address, history]) => {
           if (deletedEventIds.has(address)) return false;
+          // An upgraded legacy page is superseded by its rich-kind copy, even if
+          // a relay still serves the old event after the deletion request.
+          const upgraded = upgradedDocumentAddress(address);
+          if (upgraded && documents.has(upgraded)) return false;
           const pubkey = history.owner ?? history.versions[0]?.event.pubkey;
           if (userPubkey) {
             return pubkey === userPubkey;

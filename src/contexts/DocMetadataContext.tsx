@@ -26,6 +26,12 @@ interface DocMetadataContextValue {
   setDocTitle: (address: string, title: string) => Promise<void>;
   setDocLayout: (address: string, layout: PageLayout) => Promise<void>;
   setDocSharedAs: (address: string, sharedAs: string) => Promise<void>;
+  /** Re-home a document's metadata when its address changes (legacy upgrade). */
+  moveDocMetadata: (
+    from: string,
+    to: string,
+    overrides?: Partial<DocMetadata>,
+  ) => Promise<void>;
   loading: boolean;
 }
 
@@ -287,6 +293,34 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
+  const moveDocMetadata = async (
+    from: string,
+    to: string,
+    overrides?: Partial<DocMetadata>,
+  ) => {
+    const existing = metadataMap.get(from);
+    if (!existing && !overrides) return;
+    // One write with every field: calling the per-field setters back to back
+    // would each start from stale state and drop the others' changes.
+    const meta: DocMetadata = { ...(existing ?? { tags: [] }), ...overrides };
+    await saveDocMetadata(to, meta, relays);
+    const copy = <T,>(map: Map<string, T>, value: T | undefined) => {
+      const next = new Map(map);
+      if (value === undefined) next.delete(to);
+      else next.set(to, value);
+      return next;
+    };
+    setMetadataMap((prev) => copy(prev, meta));
+    setDocTagsState((prev) =>
+      copy(prev, meta.tags.length > 0 ? meta.tags : undefined),
+    );
+    setDocTitlesState((prev) => copy(prev, meta.title));
+    setDocLayoutsState((prev) =>
+      copy(prev, meta.layout ? normalizePageLayout(meta.layout) : undefined),
+    );
+    setDocSharedAsState((prev) => copy(prev, meta.sharedAs));
+  };
+
   return (
     <DocMetadataContext.Provider
       value={{
@@ -301,6 +335,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
         setDocTitle,
         setDocLayout,
         setDocSharedAs,
+        moveDocMetadata,
         loading,
       }}
     >

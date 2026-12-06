@@ -105,6 +105,7 @@ import { createCollaborationCaretRenderers } from "./extensions/collaborationCar
 import { useCollabSession } from "../../collab/useCollabSession";
 import { useTrustedCollaborators } from "../../collab/useTrustedCollaborators";
 import { deleteEvent } from "../../nostr/deleteRequest";
+import { fetchDocumentByNaddr } from "../../nostr/fetchFile";
 import ConfirmModal from "../common/ConfirmModal";
 import ShareModal from "../ShareModal";
 import PublishArticleDialog from "../PublishArticleDialog";
@@ -113,7 +114,11 @@ import { encryptContent } from "../../utils/encryption";
 import { encryptFile } from "../../utils/fileEncryption";
 import { uploadToBlossom } from "../../blossom/client";
 import { useBlossomServers } from "../../contexts/BlossomContext";
-import { KIND_FILE, KIND_RICH_DOCUMENT } from "../../nostr/kinds";
+import {
+  KIND_FILE,
+  KIND_RICH_DOCUMENT,
+  upgradedDocumentAddress,
+} from "../../nostr/kinds";
 import { getLatestVersion } from "../../utils/helpers";
 import { enableGroupSharing, updateRosterMembers, upsertMember, removeMember } from "../../nostr/shareV2";
 import { fetchRoster, parseRootAddress, collabRoom, type DocMember, type DocMode } from "../../nostr/sharedDoc";
@@ -198,6 +203,16 @@ function parseMarkdownDocument(editor: Editor, markdown: string): ProseMirrorNod
   // document would load resources and fire handlers like <img onerror>.
   const body = new DOMParser().parseFromString(html, "text/html").body;
   return ProseMirrorDOMParser.fromSchema(editor.schema).parse(body);
+}
+
+/** A legacy page's rich-kind copy already exists, so it must not be rewritten. */
+class LegacyUpgradeConflictError extends Error {
+  constructor() {
+    super(
+      "This page was already upgraded on another device. Copy your changes, then reload to open the latest version.",
+    );
+    this.name = "LegacyUpgradeConflictError";
+  }
 }
 
 /** Insert a Markdown-native internal link: [title](page:<kind:pubkey:d>). */
@@ -319,14 +334,22 @@ export function DocumentEditorController({
     unmarkVisited,
   } = useDocumentContext();
   const { addSharedDoc, getKeys } = useSharedPages();
-  const { setDocSharedAs, docSharedAs, docTags, docLayouts, setDocLayout } = useDocMetadata();
+  const {
+    setDocSharedAs,
+    docSharedAs,
+    docTags,
+    docLayouts,
+    setDocLayout,
+    moveDocMetadata,
+  } = useDocMetadata();
 
   const navigate = useNavigate();
   const { relays } = useRelays();
 
   const isDraft = selectedDocumentId === null;
-  // New drafts are rich documents. Existing docs keep their kind: legacy
-  // KIND_FILE pages stay Markdown, rich pages stay ProseMirror JSON.
+  // New drafts are rich documents. Legacy KIND_FILE pages load as Markdown;
+  // personal ones are upgraded to the rich kind on their next save (see
+  // upgradeLegacyDocument), shared ones stay Markdown.
   const selectedKind = selectedDocumentId
     ? Number(selectedDocumentId.split(":")[0])
     : null;
@@ -2092,6 +2115,65 @@ Date: ${date} · Mood: ____
     await saveSnapshotWithAddress(address, content, isLocalOnly, documentKind);
   };
 
+  /**
+   * Move a personal legacy Markdown page to the rich kind: publish the rich
+   * body at the same pubkey + d-tag, carry its metadata over, retire the old
+   * event and switch the editor to the new address. Old links to the legacy
+   * address are redirected by DocPage.
+   */
+  const upgradeLegacyDocument = async (
+    legacyAddress: string,
+    richAddress: string,
+    content: string,
+  ) => {
+    const [, pubkey, ...rest] = richAddress.split(":");
+    const naddr = nip19.naddrEncode({
+      kind: KIND_RICH_DOCUMENT,
+      pubkey,
+      identifier: rest.join(":"),
+    });
+
+    // The page may already have been upgraded elsewhere (another device or tab)
+    // while this copy was open. Writing again would replace that newer rich
+    // version with this stale Markdown body, so refuse and keep the edits.
+    const existing =
+      documents.get(richAddress)?.versions.at(-1)?.event ??
+      (await fetchDocumentByNaddr(relays, naddr, () => {}));
+    if (existing) {
+      if (!documents.has(richAddress)) await addDocument(existing);
+      throw new LegacyUpgradeConflictError();
+    }
+
+    await saveSnapshotWithAddress(
+      richAddress,
+      content,
+      isLocalOnly,
+      KIND_RICH_DOCUMENT,
+    );
+    await moveDocMetadata(legacyAddress, richAddress, { layout });
+    if (isLocalOnly) markLocalOnly(richAddress, true);
+
+    setSelectedDocumentId(richAddress);
+    navigate(`/doc/${naddr}`, { replace: true });
+
+    // Retiring the old page is best effort: the rich copy is already saved, and
+    // the document list hides a legacy page once its rich copy exists.
+    if (!isLocalOnly) {
+      try {
+        await deleteEvent({
+          address: legacyAddress,
+          relays,
+          reason: "Upgraded to a rich document",
+          eventIds: history?.versions.map((v) => v.event.id) ?? [],
+        });
+      } catch (err) {
+        console.warn("Could not retire the legacy page:", err);
+      }
+    }
+    removeDocument(legacyAddress);
+    removeLocalEvent(legacyAddress).catch(() => {});
+  };
+
   const handleToggleLocalOnly = async () => {
     if (isDraft) {
       if (!draftLocalOnly) {
@@ -2122,15 +2204,29 @@ Date: ${date} · Mood: ____
         ? getEditorMarkdown(editor)
         : mdRef.current;
 
+    // A personal legacy page is rewritten as a rich document on save. Shared
+    // pages (keys, roster, shared copy) keep their kind so links keep working.
+    const upgradeAddress =
+      !isDraft &&
+      documentKind === KIND_FILE &&
+      isOwner &&
+      !viewKey &&
+      !editKey &&
+      !sharedAsAddress &&
+      getKeys(selectedDocumentId!).length === 0
+        ? upgradedDocumentAddress(selectedDocumentId!)
+        : null;
+    const writesRich = isRichDocument || !!upgradeAddress;
+
     const rawDoc =
-      isRichDocument && editor
+      writesRich && editor
         ? mode === "split"
           ? parseMarkdownDocument(editor, mdToSave).toJSON()
           : editor.getJSON()
         : undefined;
     const docToSave =
       rawDoc && layout.canvasType === "page" ? unwrapPages(rawDoc) : rawDoc;
-    const docChanged = isDraft
+    const docChanged = isDraft || upgradeAddress
       ? true
       : isRichDocument
         ? !!docToSave && JSON.stringify(docToSave) !== lastSavedDocRef.current
@@ -2148,7 +2244,7 @@ Date: ${date} · Mood: ____
     let contentToSave = lastSavedContentRef.current;
 
     try {
-      if (isRichDocument && docToSave) {
+      if (writesRich && docToSave) {
         const prepared = await prepareRichDocumentForStorage(docToSave, {
           ooxml: sourcePackageRef.current,
           servers: blossomServers,
@@ -2160,7 +2256,7 @@ Date: ${date} · Mood: ____
         bodyManifestRef.current = prepared.bodyManifest;
         blossomKeyRef.current = prepared.blossomKey;
         lastSavedDocRef.current = JSON.stringify(docToSave);
-      } else if (!isRichDocument) {
+      } else if (!writesRich) {
         contentToSave = mdToSave;
       }
 
@@ -2172,6 +2268,12 @@ Date: ${date} · Mood: ____
 
       if (isDraft) {
         await saveNewDocument(contentToSave);
+      } else if (upgradeAddress) {
+        await upgradeLegacyDocument(
+          selectedDocumentId!,
+          upgradeAddress,
+          contentToSave,
+        );
       } else {
         if (docChanged) await saveExistingDocument(selectedDocumentId!, contentToSave);
         if (layoutChanged) await setDocLayout(selectedDocumentId!, layout);
@@ -2206,7 +2308,10 @@ Date: ${date} · Mood: ____
       console.error("Save failed:", err);
       setToast({
         open: true,
-        message: "Failed to save!",
+        message:
+          err instanceof LegacyUpgradeConflictError
+            ? err.message
+            : "Failed to save!",
         severity: "error",
       });
       return false;

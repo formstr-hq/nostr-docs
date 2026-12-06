@@ -6,6 +6,11 @@
  * Kept for backward compatibility. Existing pages and public/shared links use
  * this kind, and we must never change the meaning of its `content` field.
  * Uses tag: ["d", <docId>].
+ *
+ * Personal pages of this kind are upgraded on save: the owner republishes the
+ * body as KIND_RICH_DOCUMENT at the same pubkey + d-tag and deletes the old
+ * event (see `upgradedDocumentAddress`). Shared pages stay on this kind so
+ * recipients' links keep working.
  */
 export const KIND_FILE = 33457;
 
@@ -28,6 +33,17 @@ export const DOCUMENT_KINDS = [KIND_FILE, KIND_RICH_DOCUMENT] as const;
 
 export function isDocumentKind(kind: number): boolean {
   return kind === KIND_FILE || kind === KIND_RICH_DOCUMENT;
+}
+
+/**
+ * Address a legacy KIND_FILE page lives at once upgraded to the rich kind:
+ * same author and d-tag, new kind. Null for anything that is not KIND_FILE.
+ */
+export function upgradedDocumentAddress(address: string): string | null {
+  const [kind, pubkey, ...rest] = address.split(":");
+  const dTag = rest.join(":");
+  if (Number(kind) !== KIND_FILE || !pubkey || !dTag) return null;
+  return `${KIND_RICH_DOCUMENT}:${pubkey}:${dTag}`;
 }
 
 /**
