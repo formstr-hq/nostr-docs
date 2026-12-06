@@ -449,7 +449,7 @@ export function DocumentEditorController({
   // TipTap accepts either a Markdown string (legacy) or a ProseMirror JSON doc.
   const initialEditorContent =
     initialParsed.kind === "rich"
-      ? (savedLayout ?? draftLayout).canvas === "page"
+      ? (savedLayout ?? draftLayout).canvasType === "page"
         ? wrapInPages(
             initialParsed.doc ?? {
               type: "doc",
@@ -988,9 +988,9 @@ Date: ${date} · Mood: ____
       AlignableHeading,
       TextStyle,
       FontFamily,
-      // These legacy inline attributes are intentionally not exposed in the
-      // toolbar anymore (formatting now lives in kind-34579 metadata), but they
-      // stay registered so older documents parse and round-trip unchanged.
+      // FontFamily/FontSize back the toolbar's selection pickers; document-wide
+      // typography lives in the kind-34579 layout metadata. Inline LineHeight
+      // is not exposed but stays registered so older documents round-trip.
       FontSize,
       LineHeight,
       MarkdownColor,
@@ -1367,7 +1367,7 @@ Date: ${date} · Mood: ____
         const resolved = await resolveRichDocument(initialRawContent);
         if (cancelled || resolved.kind !== "rich" || !resolved.doc) return;
         editor.commands.setContent(
-          layout.canvas === "page" ? wrapInPages(resolved.doc) : resolved.doc,
+          layout.canvasType === "page" ? wrapInPages(resolved.doc) : resolved.doc,
           { emitUpdate: false },
         );
         const markdown = getEditorMarkdown(editor);
@@ -1394,12 +1394,12 @@ Date: ${date} · Mood: ____
     if (!editor) return;
     const json = editor.getJSON();
     const hasPages = (json.content ?? []).some((node) => node.type === "page");
-    if (layout.canvas === "page" && !hasPages) {
+    if (layout.canvasType === "page" && !hasPages) {
       editor.commands.setContent(wrapInPages(json), { emitUpdate: false });
-    } else if (layout.canvas !== "page" && hasPages) {
+    } else if (layout.canvasType !== "page" && hasPages) {
       editor.commands.setContent(unwrapPages(json), { emitUpdate: false });
     }
-  }, [layout.canvas, editor]);
+  }, [layout.canvasType, editor]);
 
   /* ── Persist the in-progress draft ───────────────────────── */
   // A draft has no address until it is saved, so it lives only in component
@@ -1453,7 +1453,7 @@ Date: ${date} · Mood: ____
       (typeof seedSource === "string" ? seedSource.trim() : true)
     ) {
       editor.commands.setContent(
-        typeof seedSource === "string" || layout.canvas !== "page"
+        typeof seedSource === "string" || layout.canvasType !== "page"
           ? seedSource
           : wrapInPages(seedSource),
       );
@@ -1547,7 +1547,7 @@ Date: ${date} · Mood: ____
       ? parseMarkdownDocument(editor, mdRef.current).toJSON()
       : mdRef.current;
     editor.commands.setContent(
-      typeof nextContent !== "string" && layout.canvas === "page"
+      typeof nextContent !== "string" && layout.canvasType === "page"
         ? wrapInPages(nextContent)
         : nextContent,
       { emitUpdate: false },
@@ -1830,7 +1830,7 @@ Date: ${date} · Mood: ____
         if (parsed.kind === "rich") {
           if (!parsed.doc) return;
           editor.commands.setContent(
-            layout.canvas === "page" ? wrapInPages(parsed.doc) : parsed.doc,
+            layout.canvasType === "page" ? wrapInPages(parsed.doc) : parsed.doc,
             { emitUpdate: false },
           );
           lastSavedDocRef.current = JSON.stringify(parsed.doc);
@@ -1881,7 +1881,7 @@ Date: ${date} · Mood: ____
       if (parsed.kind === "rich") {
         if (!parsed.doc) return;
         editor.commands.setContent(
-          layout.canvas === "page" ? wrapInPages(parsed.doc) : parsed.doc,
+          layout.canvasType === "page" ? wrapInPages(parsed.doc) : parsed.doc,
           { emitUpdate: false },
         );
         lastSavedDocRef.current = JSON.stringify(parsed.doc);
@@ -2129,7 +2129,7 @@ Date: ${date} · Mood: ____
           : editor.getJSON()
         : undefined;
     const docToSave =
-      rawDoc && layout.canvas === "page" ? unwrapPages(rawDoc) : rawDoc;
+      rawDoc && layout.canvasType === "page" ? unwrapPages(rawDoc) : rawDoc;
     const docChanged = isDraft
       ? true
       : isRichDocument
@@ -2282,7 +2282,7 @@ Date: ${date} · Mood: ____
       try {
         const blob = await richDocumentToDocxBlob(
           packageBase64,
-          layout.canvas === "page"
+          layout.canvasType === "page"
             ? unwrapPages(editor.getJSON())
             : editor.getJSON(),
           layout,
@@ -2540,13 +2540,13 @@ Date: ${date} · Mood: ____
             }}
             onTextSuggestSettingsSaved={() => void textSuggest.reload()}
             onOpenPageSetup={canEditLayout ? () => setPageSetupOpen(true) : undefined}
-            canvas={layout.canvas}
+            canvasType={layout.canvasType}
             onToggleCanvas={
               canEditLayout
                 ? () =>
                     handleApplyLayout({
                       ...layout,
-                      canvas: layout.canvas === "page" ? "notes" : "page",
+                      canvasType: layout.canvasType === "page" ? "notes" : "page",
                     })
                 : undefined
             }
@@ -2557,6 +2557,20 @@ Date: ${date} · Mood: ____
             onBaseFontChange={
               canEditLayout
                 ? (family) => handleApplyLayout({ ...layout, fontFamily: family })
+                : undefined
+            }
+            baseFontSizePt={layout.styles?.paragraph?.fontSizePt ?? layout.fontSizePt}
+            onBaseFontSizeChange={
+              canEditLayout
+                ? (fontSizePt) =>
+                    handleApplyLayout({
+                      ...layout,
+                      fontSizePt,
+                      styles: {
+                        ...layout.styles,
+                        paragraph: { ...layout.styles?.paragraph, fontSizePt: undefined },
+                      },
+                    })
                 : undefined
             }
             accentColor={accentColor}

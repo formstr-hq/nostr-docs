@@ -52,6 +52,13 @@ function contentStyle(layout: PageLayout) {
     fontFamily: typography.fontFamily,
     fontSize: typography.fontSizePx,
     lineHeight: typography.lineHeight,
+    // App.css and the theme give `.tiptap` its own font, size and line height;
+    // inside a document the page typography must win over those app defaults.
+    "& .tiptap": {
+      fontFamily: "inherit",
+      fontSize: "inherit",
+      lineHeight: "inherit",
+    },
     "& p, & li": { lineHeight: typography.lineHeight },
     "& h1": blockStyleToCss(layout.styles?.h1),
     "& h2": blockStyleToCss(layout.styles?.h2),
@@ -84,7 +91,7 @@ export function DocumentPage({
   const typography = contentStyle(layout);
 
   // ── Notes canvas (default): continuous, borderless, theme-native ──
-  if (layout.canvas !== "page") {
+  if (layout.canvasType !== "page") {
     return (
       <Box
         sx={{

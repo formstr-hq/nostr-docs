@@ -325,3 +325,60 @@ test("changing only the page layout marks the document dirty and saves", async (
     "48px",
   );
 });
+
+test("base text size and line height reach body paragraphs", async ({
+  page,
+}) => {
+  await loginAsGuest(page);
+  await typeIntoEditor(page, "Body paragraph");
+
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Page setup/ }).click();
+  const dialog = page.getByRole("dialog").filter({ hasText: "Page setup" });
+  await dialog.getByRole("spinbutton", { name: "Body text size" }).fill("15");
+  await dialog.getByRole("spinbutton", { name: "Line height" }).fill("2");
+  await dialog.getByRole("button", { name: "Apply" }).click();
+  await expect(dialog).toBeHidden();
+
+  const paragraph = editorSurface(page).locator("p", {
+    hasText: "Body paragraph",
+  });
+  // 15pt = 20px at 96dpi; line height 2 = 40px.
+  await expect(paragraph).toHaveCSS("font-size", "20px");
+  await expect(paragraph).toHaveCSS("line-height", "40px");
+});
+
+test("toolbar font and size apply only to the selected text", async ({
+  page,
+}) => {
+  await loginAsGuest(page);
+  await typeIntoEditor(page, "keep this\n\nchange this");
+
+  await editorSurface(page).getByText("change this").click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Shift+Home");
+  await expect(
+    page.getByRole("combobox", { name: "Font", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("combobox", { name: "Font", exact: true }).click();
+  await page.getByRole("option", { name: "Georgia" }).click();
+  await page.getByRole("combobox", { name: "Font size" }).click();
+  await page.getByRole("option", { name: "18", exact: true }).click();
+
+  const styled = editorSurface(page).locator("span[style*='font-size']");
+  await expect(styled).toHaveText(/change this/);
+  await expect(styled).toHaveCSS("font-size", "24px");
+  await expect(styled).toHaveCSS("font-family", /Georgia/);
+
+  const untouched = editorSurface(page).locator("p", { hasText: "keep this" });
+  await expect(untouched).toHaveCSS("font-size", "14.6667px");
+  await expect(untouched).not.toHaveCSS("font-family", /Georgia/);
+
+  // Inline marks live in the ProseMirror JSON body, so they survive reload.
+  await save(page);
+  await page.reload();
+  await unlockAfterReload(page);
+  // Saved docs reopen in preview; the span is rendered from the stored body.
+  await expect(
+    page.locator("[data-pages-content] span[style*='font-size']"),  ).toHaveCSS("font-size", "24px", { timeout: 20_000 });
+});

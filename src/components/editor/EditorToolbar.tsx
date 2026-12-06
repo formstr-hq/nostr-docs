@@ -70,6 +70,7 @@ import type { ProofreadStatus } from "../../hooks/textSuggest/useProofreadReques
 import { sha256Hex } from "../../utils/fileEncryption";
 import { useBlossomServers } from "../../contexts/BlossomContext";
 import { loadFontResources, saveFontResource } from "../../lib/fontStore";
+import type { CanvasMode } from "../../lib/docLayout";
 import { uploadBinaryToBlossom } from "../../blossom/client";
 import { registerFontFaceFromBlob } from "../../lib/fontRegister";
 
@@ -85,6 +86,19 @@ const DEFAULT_FONT_FAMILIES = [
   "Trebuchet MS",
   "Verdana",
 ];
+
+const FONT_SIZES_PT = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
+
+/** Read a TipTap fontSize attribute ("12pt", legacy "16px") as points. */
+function parseFontSizePt(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const match = value.trim().match(/^([\d.]+)\s*(pt|px)?$/i);
+  if (!match) return null;
+  const size = Number(match[1]);
+  if (!Number.isFinite(size) || size <= 0) return null;
+  const pt = match[2]?.toLowerCase() === "px" ? (size * 72) / 96 : size;
+  return Math.round(pt * 2) / 2;
+}
 
 const FONT_FILE_FORMATS = {
   ".woff2": { format: "woff2" },
@@ -165,13 +179,15 @@ type Props = {
   onToggleTextSuggest?: (next: boolean) => void;
   onTextSuggestSettingsSaved?: () => void | Promise<void>;
   onOpenPageSetup?: () => void;
-  canvas?: "notes" | "page";
+  canvasType?: CanvasMode;
   onToggleCanvas?: () => void;
   pageViewMode?: "fixed" | "responsive";
   onTogglePageViewMode?: () => void;
   onInsertPageLink?: () => void;
   baseFontFamily?: string;
   onBaseFontChange?: (family: string) => void;
+  baseFontSizePt?: number;
+  onBaseFontSizeChange?: (sizePt: number) => void;
   accentColor?: string;
   onAccentColorChange?: (color: string) => void;
   onTextColorChange?: (color: string) => void;
@@ -215,13 +231,15 @@ export function EditorToolbar({
   onToggleTextSuggest,
   onTextSuggestSettingsSaved,
   onOpenPageSetup,
-  canvas = "notes",
+  canvasType = "notes",
   onToggleCanvas,
   pageViewMode = "fixed",
   onTogglePageViewMode,
   onInsertPageLink,
   baseFontFamily = "Inter",
   onBaseFontChange,
+  baseFontSizePt = 11,
+  onBaseFontSizeChange,
   accentColor = "#2563EB",
   onAccentColorChange,
   onTextColorChange,
@@ -296,7 +314,7 @@ export function EditorToolbar({
     const { objectUrl, styleEl } = registerFontFaceFromBlob(family, file, fontFormat.format);
     uploadedFontResourcesRef.current.push({ family, objectUrl, styleEl });
     setAvailableFonts((fonts) => (fonts.includes(family) ? fonts : [...fonts, family]));
-    onBaseFontChange?.(family);
+    applyFontFamily(family);
 
     await saveFontResource({
       family,
@@ -360,10 +378,57 @@ export function EditorToolbar({
         (e?.getAttributes("textStyle").color as string | undefined) ??
         "#111827",
     }) || "#111827";
-  const activeFontFamily = baseFontFamily;
+  // Font and size apply to the selected text as inline textStyle marks. With
+  // nothing selected they change the document defaults in Page setup, so the
+  // pickers stay useful for whole-document restyling.
+  const hasTextSelection =
+    useEditorState({
+      editor,
+      selector: ({ editor: e }) => (e ? !e.state.selection.empty : false),
+    }) ?? false;
+  const inlineFontFamily = useEditorState({
+    editor,
+    selector: ({ editor: e }) =>
+      (e?.getAttributes("textStyle").fontFamily as string | undefined) ?? null,
+  });
+  const inlineFontSize = useEditorState({
+    editor,
+    selector: ({ editor: e }) =>
+      (e?.getAttributes("textStyle").fontSize as string | undefined) ?? null,
+  });
+  const activeFontFamily = inlineFontFamily || baseFontFamily;
   const fontOptions = activeFontFamily && !availableFonts.includes(activeFontFamily)
     ? [...availableFonts, activeFontFamily]
     : availableFonts;
+  const activeFontSizePt = parseFontSizePt(inlineFontSize) ?? baseFontSizePt;
+  const fontSizeOptions = FONT_SIZES_PT.includes(activeFontSizePt)
+    ? FONT_SIZES_PT
+    : [...FONT_SIZES_PT, activeFontSizePt].sort((a, b) => a - b);
+
+  const applyFontFamily = (family: string) => {
+    if (editor && !editor.state.selection.empty) {
+      const chain = editor.chain().focus();
+      // Picking the document font clears the override instead of pinning it.
+      (family === baseFontFamily
+        ? chain.unsetFontFamily()
+        : chain.setFontFamily(family)
+      ).run();
+      return;
+    }
+    onBaseFontChange?.(family);
+  };
+
+  const applyFontSize = (sizePt: number) => {
+    if (editor && !editor.state.selection.empty) {
+      const chain = editor.chain().focus();
+      (sizePt === baseFontSizePt
+        ? chain.unsetFontSize()
+        : chain.setFontSize(`${sizePt}pt`)
+      ).run();
+      return;
+    }
+    onBaseFontSizeChange?.(sizePt);
+  };
 
   const handleLink = () => {
     if (!editor) return;
@@ -466,7 +531,7 @@ export function EditorToolbar({
           {onToggleCanvas && (
             <Tooltip
               title={
-                canvas === "page"
+                canvasType === "page"
                   ? "Switch to notes view"
                   : "Switch to page view"
               }
@@ -474,14 +539,14 @@ export function EditorToolbar({
               <IconButton
                 size="small"
                 aria-label={
-                  canvas === "page"
+                  canvasType === "page"
                     ? "Switch to notes view"
                     : "Switch to page view"
                 }
                 onClick={onToggleCanvas}
                 sx={{ display: { xs: "none", sm: "inline-flex" }, color: "text.secondary", p: 0.6 }}
               >
-                {canvas === "page" ? (
+                {canvasType === "page" ? (
                   <StickyNote2OutlinedIcon sx={{ fontSize: 19 }} />
                 ) : (
                   <DescriptionOutlinedIcon sx={{ fontSize: 19 }} />
@@ -490,7 +555,7 @@ export function EditorToolbar({
             </Tooltip>
           )}
 
-          {canvas === "page" && onTogglePageViewMode && (
+          {canvasType === "page" && onTogglePageViewMode && (
             <Tooltip
               title={
                 pageViewMode === "fixed"
@@ -727,16 +792,16 @@ export function EditorToolbar({
                 }}
               >
                 <ListItemIcon>
-                  {canvas === "page" ? (
+                  {canvasType === "page" ? (
                     <StickyNote2OutlinedIcon fontSize="small" />
                   ) : (
                     <DescriptionOutlinedIcon fontSize="small" />
                   )}
                 </ListItemIcon>
                 <ListItemText
-                  primary={canvas === "page" ? "Notes view" : "Page view"}
+                  primary={canvasType === "page" ? "Notes view" : "Page view"}
                   secondary={
-                    canvas === "page"
+                    canvasType === "page"
                       ? "Continuous, borderless canvas"
                       : "Paginated document canvas"
                   }
@@ -746,7 +811,7 @@ export function EditorToolbar({
               </MenuItem>
             )}
 
-            {canvas === "page" && onTogglePageViewMode && (
+            {canvasType === "page" && onTogglePageViewMode && (
               <MenuItem
                 onClick={() => {
                   onTogglePageViewMode();
@@ -1143,42 +1208,78 @@ export function EditorToolbar({
             <Divider orientation="vertical" flexItem sx={{ mx: 0.25, borderColor: (t) => alpha(t.palette.text.primary, 0.08) }} />
 
             {/* Font Family */}
-            <FormControl size="small" sx={{ minWidth: { xs: 90, sm: 110 } }}>
-              <Select
-                value={activeFontFamily}
-                renderValue={(value) => (
-                  <span style={{ fontFamily: String(value), fontSize: "0.78rem" }}>{String(value)}</span>
-                )}
-                onChange={(e) => {
-                  const font = e.target.value;
-                  if (font === "__UPLOAD_FONT__") {
-                    openFontFilePicker();
-                  } else {
-                    onBaseFontChange?.(String(font));
-                  }
-                }}
-                sx={{
-                  height: 28,
-                  fontSize: "0.75rem",
-                  ".MuiSelect-select": { py: 0.25, px: 1 },
-                  bgcolor: (t) => alpha(t.palette.action.hover, 0.04),
-                  borderRadius: 1,
-                  "& .MuiOutlinedInput-notchedOutline": {
-                    borderColor: (t) => alpha(t.palette.text.primary, 0.1),
-                  },
-                }}
-              >
-                {fontOptions.map((font) => (
-                  <MenuItem key={font} value={font} style={{ fontFamily: font }}>
-                    {font}
+            <Tooltip
+              title={hasTextSelection ? "Font (selection)" : "Font (whole document)"}
+              placement="top"
+            >
+              <FormControl size="small" sx={{ minWidth: { xs: 90, sm: 110 } }}>
+                <Select
+                  value={activeFontFamily}
+                  inputProps={{ "aria-label": "Font" }}
+                  renderValue={(value) => (
+                    <span style={{ fontFamily: String(value), fontSize: "0.78rem" }}>{String(value)}</span>
+                  )}
+                  onChange={(e) => {
+                    const font = e.target.value;
+                    if (font === "__UPLOAD_FONT__") {
+                      openFontFilePicker();
+                    } else {
+                      applyFontFamily(String(font));
+                    }
+                  }}
+                  sx={{
+                    height: 28,
+                    fontSize: "0.75rem",
+                    ".MuiSelect-select": { py: 0.25, px: 1 },
+                    bgcolor: (t) => alpha(t.palette.action.hover, 0.04),
+                    borderRadius: 1,
+                    "& .MuiOutlinedInput-notchedOutline": {
+                      borderColor: (t) => alpha(t.palette.text.primary, 0.1),
+                    },
+                  }}
+                >
+                  {fontOptions.map((font) => (
+                    <MenuItem key={font} value={font} style={{ fontFamily: font }}>
+                      {font}
+                    </MenuItem>
+                  ))}
+                  <Divider />
+                  <MenuItem value="__UPLOAD_FONT__">
+                    <em>Upload font (.woff2, .woff, .ttf, .otf)...</em>
                   </MenuItem>
-                ))}
-                <Divider />
-                <MenuItem value="__UPLOAD_FONT__">
-                  <em>Upload font (.woff2, .woff, .ttf, .otf)...</em>
-                </MenuItem>
-              </Select>
-            </FormControl>
+                </Select>
+              </FormControl>
+            </Tooltip>
+
+            {/* Font size */}
+            <Tooltip
+              title={hasTextSelection ? "Font size (selection)" : "Font size (whole document)"}
+              placement="top"
+            >
+              <FormControl size="small" sx={{ minWidth: 56 }}>
+                <Select
+                  value={activeFontSizePt}
+                  inputProps={{ "aria-label": "Font size" }}
+                  onChange={(e) => applyFontSize(Number(e.target.value))}
+                  sx={{
+                    height: 28,
+                    fontSize: "0.75rem",
+                    ".MuiSelect-select": { py: 0.25, px: 1 },
+                    bgcolor: (t) => alpha(t.palette.action.hover, 0.04),
+                    borderRadius: 1,
+                    "& .MuiOutlinedInput-notchedOutline": {
+                      borderColor: (t) => alpha(t.palette.text.primary, 0.1),
+                    },
+                  }}
+                >
+                  {fontSizeOptions.map((size) => (
+                    <MenuItem key={size} value={size}>
+                      {size}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            </Tooltip>
 
             <input
               ref={fontUploadInputRef}
@@ -1249,9 +1350,6 @@ export function EditorToolbar({
                 </IconButton>
               </Tooltip>
             )}
-
-            {/* Font size and line height are document-level styles, edited in
-                Page setup, so they never leak into the Markdown body. */}
 
             <Divider orientation="vertical" flexItem sx={{ mx: 0.25, borderColor: (t) => alpha(t.palette.text.primary, 0.08) }} />
 

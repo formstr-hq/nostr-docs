@@ -277,7 +277,7 @@ export function pageSetupToLayout(
 
   return {
     ...base,
-    canvas: "page",
+    canvasType: "page",
     pageSize: pageSizeFor(width, height),
     orientation: section.orientation ?? "portrait",
     margins: {

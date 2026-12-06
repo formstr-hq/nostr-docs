@@ -20,6 +20,7 @@ import {
   MIN_FONT_SIZE_PT,
   MIN_LINE_HEIGHT,
   MIN_MARGIN_IN,
+  DEFAULT_PAGE_LAYOUT,
   PAGE_SIZES,
   normalizePageLayout,
   type BlockStyle,
@@ -151,59 +152,66 @@ export function PageSetupDialog({
   };
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
       <DialogTitle sx={{ fontWeight: 700 }}>Page setup</DialogTitle>
-      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1.4fr 1fr" }, gap: 1.25 }}>
-          <TextField
-            select
-            size="small"
-            label="Canvas"
-            value={draft.canvas}
-            onChange={(event) =>
-              setDraft((current) => ({
-                ...current,
-                canvas: event.target.value === "page" ? "page" : "notes",
-              }))
-            }
-            helperText="Page settings apply to Page canvas and exports"
-          >
-            <MenuItem value="notes">Notes</MenuItem>
-            <MenuItem value="page">Page</MenuItem>
-          </TextField>
-          <TextField
-            select
-            size="small"
-            label="Page size"
-            value={draft.pageSize}
-            onChange={(event) =>
-              setDraft((current) => ({
-                ...current,
-                pageSize: event.target.value as PageSize,
-              }))
-            }
-          >
-            {(Object.keys(PAGE_SIZES) as PageSize[]).map((size) => (
-              <MenuItem key={size} value={size}>
-                {size}
-              </MenuItem>
-            ))}
-          </TextField>
-          <TextField
-            select
-            size="small"
-            label="Orientation"
-            value={draft.orientation}
-            onChange={(event) =>
-              setDraft((current) => ({
-                ...current,
-                orientation: event.target.value as PageLayout["orientation"],
-              }))
-            }
-          >
-            <MenuItem value="portrait">Portrait</MenuItem>
-            <MenuItem value="landscape">Landscape</MenuItem>
-          </TextField>
+      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        {/* MUI zeroes DialogContent's top padding after a title, which clips
+            the floating labels of the first row; pad the row itself instead. */}
+        <Box>
+          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 1.25, pt: 1 }}>
+            <TextField
+              select
+              size="small"
+              label="Canvas"
+              value={draft.canvasType}
+              onChange={(event) =>
+                setDraft((current) => ({
+                  ...current,
+                  canvasType: event.target.value === "page" ? "page" : "notes",
+                }))
+              }
+            >
+              <MenuItem value="notes">Notes</MenuItem>
+              <MenuItem value="page">Page</MenuItem>
+            </TextField>
+            <TextField
+              select
+              size="small"
+              label="Page size"
+              value={draft.pageSize}
+              onChange={(event) =>
+                setDraft((current) => ({
+                  ...current,
+                  pageSize: event.target.value as PageSize,
+                }))
+              }
+            >
+              {(Object.keys(PAGE_SIZES) as PageSize[]).map((size) => (
+                <MenuItem key={size} value={size}>
+                  {size}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              select
+              size="small"
+              label="Orientation"
+              value={draft.orientation}
+              onChange={(event) =>
+                setDraft((current) => ({
+                  ...current,
+                  orientation: event.target.value as PageLayout["orientation"],
+                }))
+              }
+            >
+              <MenuItem value="portrait">Portrait</MenuItem>
+              <MenuItem value="landscape">Landscape</MenuItem>
+            </TextField>
+          </Box>
+          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.75 }}>
+            Page size, orientation, margins, header and footer apply to the Page
+            canvas and to exports.
+          </Typography>
         </Box>
 
         <Box>
@@ -230,42 +238,41 @@ export function PageSetupDialog({
 
         <Divider />
 
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1.5fr 1fr 1fr" }, gap: 1.25 }}>
-          <TextField
-            size="small"
-            label="Base font"
-            value={draft.fontFamily}
-            onChange={(event) =>
-              setDraft((current) => ({ ...current, fontFamily: event.target.value }))
-            }
-            helperText="Any installed or uploaded font family"
-          />
-          <TextField
-            size="small"
-            type="number"
-            label="Size (pt)"
-            value={draft.fontSizePt}
-            onChange={(event) =>
-              setDraft((current) => ({
-                ...current,
-                fontSizePt: Number(event.target.value),
-              }))
-            }
-            inputProps={{ min: MIN_FONT_SIZE_PT, max: MAX_FONT_SIZE_PT, step: 0.5 }}
-          />
-          <TextField
-            size="small"
-            type="number"
-            label="Line height"
-            value={draft.lineHeight}
-            onChange={(event) =>
-              setDraft((current) => ({
-                ...current,
-                lineHeight: Number(event.target.value),
-              }))
-            }
-            inputProps={{ min: MIN_LINE_HEIGHT, max: MAX_LINE_HEIGHT, step: 0.05 }}
-          />
+        <Box>
+          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "2fr 1fr" }, gap: 1.25 }}>
+            <TextField
+              size="small"
+              label="Base font"
+              value={draft.fontFamily}
+              onChange={(event) =>
+                setDraft((current) => ({ ...current, fontFamily: event.target.value }))
+              }
+            />
+            <TextField
+              size="small"
+              type="number"
+              label="Line height"
+              value={draft.styles?.paragraph?.lineHeight ?? draft.lineHeight}
+              onChange={(event) => {
+                const lineHeight = Number(event.target.value);
+                // The base line height drives body text; drop any paragraph
+                // override so the two can never disagree.
+                setDraft((current) => ({
+                  ...current,
+                  lineHeight,
+                  styles: {
+                    ...current.styles,
+                    paragraph: { ...current.styles?.paragraph, lineHeight: undefined },
+                  },
+                }));
+              }}
+              inputProps={{ min: MIN_LINE_HEIGHT, max: MAX_LINE_HEIGHT, step: 0.05 }}
+            />
+          </Box>
+          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.75 }}>
+            Any installed or uploaded font family. Select text to change its
+            font or size from the toolbar.
+          </Typography>
         </Box>
 
         <Divider />
@@ -285,7 +292,7 @@ export function PageSetupDialog({
                   key={key}
                   sx={{
                     display: "grid",
-                    gridTemplateColumns: { xs: "1fr 1fr", sm: "1.1fr 1fr 0.8fr 1fr auto" },
+                    gridTemplateColumns: { xs: "1fr 1fr", sm: "120px 1fr 0.8fr 1fr 80px" },
                     gap: 1,
                     alignItems: "center",
                   }}
@@ -313,10 +320,26 @@ export function PageSetupDialog({
                     size="small"
                     type="number"
                     label="Size (pt)"
-                    value={style.fontSizePt ?? 11}
-                    onChange={(event) =>
-                      setStyle(key, { fontSizePt: Number(event.target.value) })
+                    value={
+                      style.fontSizePt ??
+                      (key === "paragraph" ? draft.fontSizePt : DEFAULT_PAGE_LAYOUT.fontSizePt)
                     }
+                    onChange={(event) => {
+                      const fontSizePt = Number(event.target.value);
+                      if (key === "paragraph") {
+                        // Body text size is the document's base size.
+                        setDraft((current) => ({
+                          ...current,
+                          fontSizePt,
+                          styles: {
+                            ...current.styles,
+                            paragraph: { ...current.styles?.paragraph, fontSizePt: undefined },
+                          },
+                        }));
+                      } else {
+                        setStyle(key, { fontSizePt });
+                      }
+                    }}
                     inputProps={{
                       min: MIN_FONT_SIZE_PT,
                       max: MAX_FONT_SIZE_PT,

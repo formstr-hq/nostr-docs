@@ -1,7 +1,7 @@
 import { generateJSON } from "@tiptap/html";
 import type { JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { TextStyle } from "@tiptap/extension-text-style";
+import { TextStyle, FontSize } from "@tiptap/extension-text-style";
 import { FontFamily } from "@tiptap/extension-font-family";
 import Link from "@tiptap/extension-link";
 import { Table } from "@tiptap/extension-table";
@@ -34,6 +34,7 @@ const documentExtensions = [
   TextStyle,
   MarkdownColor,
   FontFamily,
+  FontSize,
   Link.configure({ openOnClick: false }),
   Table.configure({ resizable: false }),
   TableRow,

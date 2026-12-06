@@ -410,7 +410,7 @@ export function DocEditorSurface({
         sx={{ flex: 1, overflowY: "auto", pb: { xs: 12, sm: 8 }, cursor: "text" }}
         onClick={handleEditorClick}
       >
-        {layout.canvas === "page" && hasPageNodes ? (
+        {layout.canvasType === "page" && hasPageNodes ? (
           <Box
             data-page-stack
             sx={{
@@ -434,7 +434,7 @@ export function DocEditorSurface({
             <EditorContent editor={editor} />
           </DocumentPage>
         )}
-        {canEdit && editor && layout.canvas === "page" && (
+        {canEdit && editor && layout.canvasType === "page" && (
           <Box
             data-pages-add-page
             sx={{

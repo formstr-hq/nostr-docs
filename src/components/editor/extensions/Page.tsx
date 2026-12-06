@@ -30,7 +30,7 @@ export function PageCanvasProvider({
 
 function PageNodeView(_props: NodeViewProps) {
   const canvas = useContext(PageCanvasContext);
-  if (!canvas || canvas.layout.canvas !== "page") {
+  if (!canvas || canvas.layout.canvasType !== "page") {
     return (
       <NodeViewWrapper className="page-section">
         <NodeViewContent />

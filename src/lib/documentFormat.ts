@@ -200,6 +200,19 @@ export function documentToMarkdown(raw: string): string {
   return parsed.preview || parsed.title || "";
 }
 
+function textStyleCss(attrs: Record<string, unknown> | undefined): string {
+  const declarations: string[] = [];
+  const safe = (value: unknown) =>
+    typeof value === "string" ? value.replace(/["<>;]/g, "").trim() : "";
+  const color = safe(attrs?.color);
+  const fontFamily = safe(attrs?.fontFamily);
+  const fontSize = safe(attrs?.fontSize);
+  if (color) declarations.push(`color: ${color}`);
+  if (fontFamily) declarations.push(`font-family: ${fontFamily}`);
+  if (fontSize) declarations.push(`font-size: ${fontSize}`);
+  return declarations.join("; ");
+}
+
 function inlineToMarkdown(node: JSONContent): string {
   if (node.type === "text") {
     let text = node.text ?? "";
@@ -220,11 +233,11 @@ function inlineToMarkdown(node: JSONContent): string {
         case "link":
           text = `[${text}](${mark.attrs?.href ?? ""})`;
           break;
-        case "textStyle":
-          if (mark.attrs?.color) {
-            text = `<span style="color: ${mark.attrs.color}">${text}</span>`;
-          }
+        case "textStyle": {
+          const css = textStyleCss(mark.attrs);
+          if (css) text = `<span style="${css}">${text}</span>`;
           break;
+        }
         default:
           break;
       }

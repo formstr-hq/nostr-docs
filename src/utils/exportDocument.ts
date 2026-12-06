@@ -680,7 +680,7 @@ async function htmlToDocxParagraphs(html: string, layout?: PageLayout): Promise<
             before: 200,
             after: 200,
             line: Math.round(
-              (style.lineHeight ?? blockStyle?.lineHeight ?? 1.5) * 240,
+              (style.lineHeight ?? blockStyle?.lineHeight ?? layout?.lineHeight ?? 1.5) * 240,
             ),
           },
         })
@@ -723,7 +723,7 @@ async function htmlToDocxParagraphs(html: string, layout?: PageLayout): Promise<
               before: style.marginTop ?? 100,
               after: style.marginBottom ?? 100,
               line: Math.round(
-                (style.lineHeight ?? paragraphStyle?.lineHeight ?? 1.5) * 240,
+                (style.lineHeight ?? paragraphStyle?.lineHeight ?? layout?.lineHeight ?? 1.5) * 240,
               ),
             },
           })

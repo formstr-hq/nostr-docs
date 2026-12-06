@@ -61,7 +61,7 @@ export async function docxToRichDocument(
   const setup = await parsePageSetup(pkg);
   const layout = pageSetupToLayout(setup, {
     ...DEFAULT_PAGE_LAYOUT,
-    canvas: "page",
+    canvasType: "page",
   });
 
   const rawBlocks = countRawBlocks(doc);

@@ -17,6 +17,30 @@ function colorFromNode(node: JSONContent): string | undefined {
   return match ? match[1].toUpperCase() : undefined;
 }
 
+function textStyleAttr(node: JSONContent, key: string): string | undefined {
+  const value = node.marks?.find((mark) => mark.type === "textStyle")?.attrs?.[
+    key
+  ];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/** Inline font size ("12pt", legacy "16px") in OOXML half-points. */
+function halfPointsFromNode(node: JSONContent): number | undefined {
+  const match = textStyleAttr(node, "fontSize")?.match(/^([\d.]+)\s*(pt|px)?$/i);
+  if (!match) return undefined;
+  const size = Number(match[1]);
+  if (!Number.isFinite(size) || size <= 0) return undefined;
+  const pt = match[2]?.toLowerCase() === "px" ? (size * 72) / 96 : size;
+  return Math.round(pt * 2);
+}
+
+function fontFamilyFromNode(node: JSONContent): string | undefined {
+  return textStyleAttr(node, "fontFamily")
+    ?.split(",")[0]
+    .trim()
+    .replace(/^["']|["']$/g, "");
+}
+
 function isBold(node: JSONContent): boolean {
   return !!node.marks?.some((mark) => mark.type === "bold");
 }
@@ -25,27 +49,93 @@ function isItalic(node: JSONContent): boolean {
   return !!node.marks?.some((mark) => mark.type === "italic");
 }
 
+function escapeAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/** CT_RPr child order; Word rejects run properties that are out of order. */
+const RPR_ORDER = [
+  "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike",
+  "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid",
+  "vanish", "webHidden", "color", "spacing", "w", "kern", "position", "sz",
+  "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign",
+  "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath",
+  "rPrChange",
+];
+
+/** Split inner XML into its top-level elements. */
+function topLevelElements(xml: string): string[] {
+  const elements: string[] = [];
+  const tag = /<(\/?)([\w:.-]+)[^>]*?(\/?)>/g;
+  let depth = 0;
+  let start = 0;
+  for (let match = tag.exec(xml); match; match = tag.exec(xml)) {
+    const [, closing, , selfClosing] = match;
+    if (depth === 0) start = match.index;
+    if (closing) depth -= 1;
+    else if (!selfClosing) depth += 1;
+    if (depth === 0) elements.push(xml.slice(start, tag.lastIndex));
+  }
+  return elements;
+}
+
+function localName(element: string): string {
+  return element.match(/^<(?:[\w.-]+:)?([\w.-]+)/)?.[1] ?? "";
+}
+
+type RunFormat = {
+  bold: boolean;
+  italic: boolean;
+  color?: string;
+  fontFamily?: string;
+  halfPoints?: number;
+};
+
+/**
+ * Inner `w:rPr` XML for an edited run. Bold/italic/colour always follow the
+ * rich marks; font and size only replace the original when the run sets them,
+ * so imported typography survives an edit.
+ */
 function runProperties(
   fallback: string | undefined,
-  bold: boolean,
-  italic: boolean,
-  color: string | undefined,
+  format: RunFormat,
 ): string | undefined {
-  if (!bold && !italic && !color) return fallback;
-  let rPr =
-    fallback && fallback.startsWith("<w:rPr")
-      ? fallback
-      : "<w:rPr></w:rPr>";
-  rPr = rPr
-    .replace(/<w:b\b[^>]*\/>/g, "")
-    .replace(/<w:i\b[^>]*\/>/g, "")
-    .replace(/<w:color\b[^>]*\/>/g, "");
-  const tags = [
-    bold ? "<w:b/>" : "",
-    italic ? "<w:i/>" : "",
-    color ? `<w:color w:val="${color}"/>` : "",
-  ].join("");
-  return rPr.replace("</w:rPr>", `${tags}</w:rPr>`);
+  const { bold, italic, color, fontFamily, halfPoints } = format;
+  const replaced = new Set(["b", "i", "color"]);
+  if (fontFamily) replaced.add("rFonts");
+  if (halfPoints) {
+    replaced.add("sz");
+    replaced.add("szCs");
+  }
+  const kept = topLevelElements(fallback ?? "").filter(
+    (element) => !replaced.has(localName(element)),
+  );
+  if (bold) kept.push("<w:b/>");
+  if (italic) kept.push("<w:i/>");
+  if (color) kept.push(`<w:color w:val="${color}"/>`);
+  if (fontFamily) {
+    const font = escapeAttr(fontFamily);
+    kept.push(
+      `<w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:eastAsia="${font}" w:cs="${font}"/>`,
+    );
+  }
+  if (halfPoints) {
+    kept.push(`<w:sz w:val="${halfPoints}"/>`, `<w:szCs w:val="${halfPoints}"/>`);
+  }
+  const rank = (element: string) => {
+    const index = RPR_ORDER.indexOf(localName(element));
+    return index === -1 ? RPR_ORDER.length - 1 : index;
+  };
+  const ordered = kept
+    .map((element, index) => ({ element, index }))
+    .sort((a, b) => rank(a.element) - rank(b.element) || a.index - b.index)
+    .map(({ element }) => element)
+    .join("");
+  return ordered || undefined;
 }
 
 function inlineRuns(
@@ -60,12 +150,13 @@ function inlineRuns(
         bold: isBold(node),
         italic: isItalic(node),
         color: colorFromNode(node),
-        rPrXml: runProperties(
-          fallbackRPr,
-          isBold(node),
-          isItalic(node),
-          colorFromNode(node),
-        ),
+        rPrXml: runProperties(fallbackRPr, {
+          bold: isBold(node),
+          italic: isItalic(node),
+          color: colorFromNode(node),
+          fontFamily: fontFamilyFromNode(node),
+          halfPoints: halfPointsFromNode(node),
+        }),
       });
       return;
     }

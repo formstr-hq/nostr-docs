@@ -58,7 +58,7 @@ export interface PageLayout {
   /** Screen presentation. Notes is the default continuous editor; page is the
    *  paginated document canvas used by letterheads/resumes. Print/export always
    *  uses the page geometry below. */
-  canvas: CanvasMode;
+  canvasType: CanvasMode;
   pageSize: PageSize;
   orientation: PageOrientation;
   /** Page margins in inches. */
@@ -81,13 +81,13 @@ export const DEFAULT_STYLES: DocumentStyles = {
   h2: { fontSizePt: 16.5, fontWeight: 700, align: "left", marginTopPt: 14, marginBottomPt: 4 },
   h3: { fontSizePt: 12.9, fontWeight: 600, align: "left", marginTopPt: 10, marginBottomPt: 3 },
   h4: { fontSizePt: 11, fontWeight: 700, align: "left", marginTopPt: 8, marginBottomPt: 2 },
-  paragraph: { align: "left", lineHeight: 1.6 },
+  paragraph: { align: "left" },
   blockquote: { fontStyle: "italic" },
 };
 
 export const DEFAULT_PAGE_LAYOUT: PageLayout = {
   version: 1,
-  canvas: "notes",
+  canvasType: "notes",
   pageSize: "A4",
   orientation: "portrait",
   margins: { top: 1, right: 1, bottom: 1, left: 1 },
@@ -116,6 +116,17 @@ const BLOCK_KEYS = [
 function clamp(value: number, min: number, max: number, fallback: number): number {
   if (!Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, value));
+}
+
+function optionalNumber(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number | undefined,
+): number | undefined {
+  if (value === undefined || value === null || value === "") return fallback;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
 }
 
 function cleanHeaderFooter(
@@ -163,11 +174,14 @@ function normalizeBlockStyle(
       typeof input.fontFamily === "string" && input.fontFamily.trim()
         ? input.fontFamily.trim()
         : base.fontFamily,
-    fontSizePt: clamp(
-      Number(input.fontSizePt),
+    // Size and line height stay unset unless the style (or its default) sets
+    // them, so blocks inherit the page's base typography instead of a
+    // hard-coded fallback that would shadow it.
+    fontSizePt: optionalNumber(
+      input.fontSizePt,
       MIN_FONT_SIZE_PT,
       MAX_FONT_SIZE_PT,
-      base.fontSizePt ?? DEFAULT_PAGE_LAYOUT.fontSizePt,
+      base.fontSizePt,
     ),
     fontWeight:
       Number.isFinite(Number(input.fontWeight)) && Number(input.fontWeight) > 0
@@ -175,25 +189,20 @@ function normalizeBlockStyle(
         : base.fontWeight,
     fontStyle,
     align,
-    lineHeight: clamp(
-      Number(input.lineHeight),
+    lineHeight: optionalNumber(
+      input.lineHeight,
       MIN_LINE_HEIGHT,
       MAX_LINE_HEIGHT,
-      base.lineHeight ?? DEFAULT_PAGE_LAYOUT.lineHeight,
+      base.lineHeight,
     ),
     color: cleanColor(input.color) ?? base.color,
     textTransform,
-    marginTopPt: clamp(
-      Number(input.marginTopPt),
+    marginTopPt: optionalNumber(input.marginTopPt, 0, 200, base.marginTopPt),
+    marginBottomPt: optionalNumber(
+      input.marginBottomPt,
       0,
       200,
-      base.marginTopPt ?? 0,
-    ),
-    marginBottomPt: clamp(
-      Number(input.marginBottomPt),
-      0,
-      200,
-      base.marginBottomPt ?? 0,
+      base.marginBottomPt,
     ),
   };
 
@@ -216,6 +225,8 @@ function normalizeStyles(input: DocumentStyles | undefined): DocumentStyles {
 export function normalizePageLayout(input: unknown): PageLayout {
   const raw = (input ?? {}) as Partial<PageLayout> & {
     margins?: Partial<Record<PageMargin, number>>;
+    /** Pre-rename key, still read for layouts saved before `canvasType`. */
+    canvas?: unknown;
   };
   const pageSize: PageSize =
     raw.pageSize && raw.pageSize in PAGE_SIZES
@@ -231,7 +242,7 @@ export function normalizePageLayout(input: unknown): PageLayout {
 
   return {
     version: 1,
-    canvas: raw.canvas === "page" ? "page" : "notes",
+    canvasType: (raw.canvasType ?? raw.canvas) === "page" ? "page" : "notes",
     pageSize,
     orientation,
     margins: {
