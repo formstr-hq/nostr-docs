@@ -69,11 +69,16 @@ import type { ProofreadStatus } from "../../hooks/textSuggest/useProofreadReques
 import { sha256Hex } from "../../utils/fileEncryption";
 import { useBlossomServers } from "../../contexts/BlossomContext";
 import { loadFontResources, saveFontResource } from "../../lib/fontStore";
-import type { CanvasMode } from "../../lib/docLayout";
+import {
+  SYSTEM_FONT_FAMILY,
+  cssFontFamily,
+  type CanvasMode,
+} from "../../lib/docLayout";
 import { uploadBinaryToBlossom } from "../../blossom/client";
 import { registerFontFaceFromBlob } from "../../lib/fontRegister";
 
 const DEFAULT_FONT_FAMILIES = [
+  SYSTEM_FONT_FAMILY,
   "Inter",
   "Arial",
   "Comic Sans MS",
@@ -226,7 +231,7 @@ export function EditorToolbar({
   pageViewMode = "fixed",
   onTogglePageViewMode,
   onInsertPageLink,
-  baseFontFamily = "Inter",
+  baseFontFamily = SYSTEM_FONT_FAMILY,
   onBaseFontChange,
   baseFontSizePt = 11,
   onBaseFontSizeChange,
@@ -396,8 +401,9 @@ export function EditorToolbar({
   const applyFontFamily = (family: string) => {
     if (editor && !editor.state.selection.empty) {
       const chain = editor.chain().focus();
-      // Picking the document font clears the override instead of pinning it.
-      (family === baseFontFamily
+      // Picking the document font (or the system default) clears the override
+      // instead of pinning it, so the text follows the document font.
+      (family === baseFontFamily || family === SYSTEM_FONT_FAMILY
         ? chain.unsetFontFamily()
         : chain.setFontFamily(family)
       ).run();
@@ -1138,7 +1144,7 @@ export function EditorToolbar({
                   value={activeFontFamily}
                   inputProps={{ "aria-label": "Font" }}
                   renderValue={(value) => (
-                    <span style={{ fontFamily: String(value), fontSize: "0.78rem" }}>{String(value)}</span>
+                    <span style={{ fontFamily: cssFontFamily(String(value)), fontSize: "0.78rem" }}>{String(value)}</span>
                   )}
                   onChange={(e) => {
                     const font = e.target.value;
@@ -1160,7 +1166,7 @@ export function EditorToolbar({
                   }}
                 >
                   {fontOptions.map((font) => (
-                    <MenuItem key={font} value={font} style={{ fontFamily: font }}>
+                    <MenuItem key={font} value={font} style={{ fontFamily: cssFontFamily(font) }}>
                       {font}
                     </MenuItem>
                   ))}

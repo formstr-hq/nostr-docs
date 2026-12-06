@@ -382,3 +382,26 @@ test("toolbar font and size apply only to the selected text", async ({
   await expect(
     page.locator("[data-pages-content] span[style*='font-size']"),  ).toHaveCSS("font-size", "24px", { timeout: 20_000 });
 });
+
+test("new documents use the app font until a document font is chosen", async ({
+  page,
+}) => {
+  await loginAsGuest(page);
+  await typeIntoEditor(page, "Default font body");
+
+  const bodyFont = await page.evaluate(
+    () => getComputedStyle(document.body).fontFamily,
+  );
+  const paragraph = editorSurface(page).locator("p", {
+    hasText: "Default font body",
+  });
+  await expect(paragraph).toHaveCSS("font-family", bodyFont);
+  await expect(
+    page.getByRole("combobox", { name: "Font", exact: true }),
+  ).toHaveText("System default");
+
+  // A named document font keeps a system fallback behind it.
+  await page.getByRole("combobox", { name: "Font", exact: true }).click();
+  await page.getByRole("option", { name: "Georgia" }).click();
+  await expect(paragraph).toHaveCSS("font-family", /^"?Georgia"?, -apple-system/);
+});

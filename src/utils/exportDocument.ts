@@ -16,6 +16,8 @@ import {
 } from "docx";
 import {
   DEFAULT_PAGE_LAYOUT,
+  SYSTEM_FONT_FAMILY,
+  cssFontFamily,
   getPageDimensions,
   normalizePageLayout,
   type BlockStyle,
@@ -165,10 +167,6 @@ ${html}
 ${footer}
 </body>
 </html>`;
-}
-
-function cssFontFamily(family: string): string {
-  return `"${family.replace(/["\\]/g, "")}", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`;
 }
 
 function blockCssText(tag: string, style: BlockStyle | undefined): string {
@@ -470,7 +468,9 @@ async function htmlToDocxParagraphs(html: string, layout?: PageLayout): Promise<
   const paragraphs: Paragraph[] = [];
   const baseStyle: ReturnType<typeof parseElementStyle> | undefined = layout
     ? {
-        fontFamily: layout.fontFamily,
+        // System default leaves runs without a font so Word uses its own.
+        fontFamily:
+          layout.fontFamily === SYSTEM_FONT_FAMILY ? undefined : layout.fontFamily,
         fontSize: Math.round(layout.fontSizePt * 2),
       }
     : undefined;

@@ -85,13 +85,33 @@ export const DEFAULT_STYLES: DocumentStyles = {
   blockquote: { fontStyle: "italic" },
 };
 
+/**
+ * Base font meaning "no document font": the editor keeps the app theme's font
+ * and exports use the platform UI font stack.
+ */
+export const SYSTEM_FONT_FAMILY = "System default";
+
+/** Platform UI fonts; the fallback behind every document font. */
+export const SYSTEM_FONT_STACK =
+  '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+
+/**
+ * CSS font-family for a document font, with the system stack behind it so a
+ * font that is not installed degrades to the UI font instead of the browser's
+ * serif default.
+ */
+export function cssFontFamily(family: string): string {
+  if (family === SYSTEM_FONT_FAMILY) return SYSTEM_FONT_STACK;
+  return `"${family.replace(/["\\]/g, "")}", ${SYSTEM_FONT_STACK}`;
+}
+
 export const DEFAULT_PAGE_LAYOUT: PageLayout = {
   version: 1,
   canvasType: "notes",
   pageSize: "A4",
   orientation: "portrait",
   margins: { top: 1, right: 1, bottom: 1, left: 1 },
-  fontFamily: "Inter",
+  fontFamily: SYSTEM_FONT_FAMILY,
   fontSizePt: 11,
   lineHeight: 1.6,
   styles: DEFAULT_STYLES,
@@ -347,7 +367,11 @@ export function getPageDimensions(layout: PageLayout): PageDimensions {
 /** Base body typography in CSS units. */
 export function getBaseTypography(layout: PageLayout) {
   return {
-    fontFamily: layout.fontFamily,
+    // System default leaves the font unset so the theme's font is inherited.
+    fontFamily:
+      layout.fontFamily === SYSTEM_FONT_FAMILY
+        ? undefined
+        : cssFontFamily(layout.fontFamily),
     fontSizePx: `${(layout.fontSizePt * 96) / 72}px`,
     lineHeight: layout.lineHeight,
   };
@@ -357,7 +381,7 @@ export function getBaseTypography(layout: PageLayout) {
 export function blockStyleToCss(style: BlockStyle | undefined) {
   if (!style) return {};
   return {
-    fontFamily: style.fontFamily,
+    fontFamily: style.fontFamily ? cssFontFamily(style.fontFamily) : undefined,
     fontSize: style.fontSizePt
       ? `${(style.fontSizePt * 96) / 72}px`
       : undefined,
