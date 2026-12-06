@@ -443,12 +443,6 @@ export function DocumentEditorController({
   const isVisitedPage =
     !!user && !isOwner && !!viewKey && !!selectedDocumentId && !alreadyShared && !canWrite;
 
-  const versions =
-    history?.versions.map((v) => ({
-      id: v.event.id,
-      created_at: v.event.created_at,
-    })) ?? [];
-
   const initialContent = activeVersion?.decryptedContent ?? "";
 
   // A draft typed before login (or before a reload) is restored from the session
@@ -607,8 +601,6 @@ export function DocumentEditorController({
   // Address captured at delete-click time so the modal always deletes the right doc,
   // even if selectedDocumentId in context changes before the user confirms.
   const pendingDeleteAddressRef = useRef<string | null>(null);
-  const [pendingVersionId, setPendingVersionId] = useState<string | null>(null);
-  const [historyConfirmOpen, setHistoryConfirmOpen] = useState(false);
   const [toast, setToast] = useState<{
     open: boolean;
     message: string;
@@ -1885,46 +1877,6 @@ Date: ${date} · Mood: ____
     };
   }, [activeVersion?.event.id]);
 
-  const handleSelectVersion = (eventId: string) => {
-    setPendingVersionId(eventId);
-    setHistoryConfirmOpen(true);
-  };
-
-  const applyHistoricalVersion = async () => {
-    if (!history || !pendingVersionId) return;
-
-    const version = history.versions.find(
-      (v) => v.event.id === pendingVersionId,
-    );
-    if (!version) return;
-
-    const content = version.decryptedContent ?? "";
-    const parsed = await resolveRichDocument(content);
-    if (editor) {
-      if (parsed.kind === "rich") {
-        if (!parsed.doc) return;
-        editor.commands.setContent(
-          layout.canvasType === "page" ? wrapInPages(parsed.doc) : parsed.doc,
-          { emitUpdate: false },
-        );
-        lastSavedDocRef.current = JSON.stringify(parsed.doc);
-        bodyManifestRef.current = parsed.bodyManifest;
-        blossomKeyRef.current = parsed.blossomKey;
-      } else {
-        editor.commands.setContent(parsed.markdown, { emitUpdate: false });
-        lastSavedDocRef.current = "";
-      }
-      const markdown = getEditorMarkdown(editor);
-      mdRef.current = markdown;
-      setMd(markdown);
-      lastSavedMdRef.current = markdown;
-    }
-    lastSavedContentRef.current = content;
-    setMode("preview");
-    setHistoryConfirmOpen(false);
-    setPendingVersionId(null);
-  };
-
   /* ── File upload ───────────────────────────────────────── */
 
   const handleFileUpload = async (file: File) => {
@@ -2615,8 +2567,6 @@ Date: ${date} · Mood: ____
             onSave={() => handleSave(false)}
             handleDelete={handleDelete}
             onShare={handleShareClick}
-            versions={versions}
-            onSelectVersion={handleSelectVersion}
             editor={editor}
             focusMode={focusMode}
             onToggleFocusMode={handleToggleFocusMode}
@@ -2909,18 +2859,6 @@ Date: ${date} · Mood: ____
           });
         }}
         onCancel={() => setLocalOnlyConfirmOpen(false)}
-      />
-      <ConfirmModal
-        open={historyConfirmOpen}
-        title="Open Historical Version?"
-        description="If you edit this version and save, it will overwrite the current document."
-        confirmText="Open Version"
-        cancelText="Cancel"
-        onConfirm={applyHistoricalVersion}
-        onCancel={() => {
-          setHistoryConfirmOpen(false);
-          setPendingVersionId(null);
-        }}
       />
       {/* ── Unsaved navigation warning ────────────────────── */}
       <ConfirmModal

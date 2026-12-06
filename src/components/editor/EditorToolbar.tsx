@@ -30,7 +30,6 @@ import ChatBubbleOutlineIcon from "@mui/icons-material/ChatBubbleOutline";
 import FullscreenExitIcon from "@mui/icons-material/FullscreenExit";
 import CropFreeIcon from "@mui/icons-material/CropFree";
 import FitScreenIcon from "@mui/icons-material/FitScreen";
-import HistoryIcon from "@mui/icons-material/History";
 import type { Event } from "nostr-tools";
 import RelayPresenceIndicator from "../RelayPresenceIndicator";
 import FormatBoldIcon from "@mui/icons-material/FormatBold";
@@ -139,11 +138,6 @@ async function resolveStoredFontBlob(entry: { blob: Blob; mimeType: string; blos
 
 type EditorMode = "edit" | "preview" | "split";
 
-type VersionEntry = {
-  id: string;
-  created_at: number;
-};
-
 type Props = {
   mode: EditorMode;
   saving: boolean;
@@ -151,8 +145,6 @@ type Props = {
   onSave: () => void;
   handleDelete: () => void;
   onShare: () => void;
-  versions: VersionEntry[];
-  onSelectVersion: (eventId: string) => void;
   editor: Editor | null;
   focusMode: boolean;
   onToggleFocusMode: () => void;
@@ -204,8 +196,6 @@ export function EditorToolbar({
   onSave,
   handleDelete,
   onShare,
-  versions,
-  onSelectVersion,
   editor,
   focusMode,
   onToggleFocusMode,
@@ -354,7 +344,6 @@ export function EditorToolbar({
   };
 
   const [menuAnchor, setMenuAnchor] = useState<null | HTMLElement>(null);
-  const [historyAnchor, setHistoryAnchor] = useState<null | HTMLElement>(null);
   const [tableMenuAnchor, setTableMenuAnchor] = useState<null | HTMLElement>(null);
   const tableMenuOpen = Boolean(tableMenuAnchor);
 
@@ -364,7 +353,6 @@ export function EditorToolbar({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const menuOpen = Boolean(menuAnchor);
-  const historyOpen = Boolean(historyAnchor);
 
   const showFormatting = (mode === "edit" || mode === "split") && !!editor;
   const isInTable = useEditorState({
@@ -630,17 +618,6 @@ export function EditorToolbar({
               <RelayPresenceIndicator event={relayEvent} relays={relays} />
             </Box>
           )}
-
-          {/* History Button */}
-          <Tooltip title="Version History">
-            <IconButton
-              size="small"
-              onClick={(e) => setHistoryAnchor(e.currentTarget)}
-              sx={{ color: "text.secondary", p: 0.6 }}
-            >
-              <HistoryIcon sx={{ fontSize: 19 }} />
-            </IconButton>
-          </Tooltip>
 
           {/* Share Button */}
           <Button
@@ -914,22 +891,6 @@ export function EditorToolbar({
             </MenuItem>
 
             <MenuItem
-              onClick={(e) => {
-                e.stopPropagation();
-                setHistoryAnchor(e.currentTarget);
-                setMenuAnchor(null);
-              }}
-            >
-              <ListItemIcon>
-                <HistoryIcon fontSize="small" />
-              </ListItemIcon>
-              <ListItemText
-                primary="History"
-                primaryTypographyProps={{ fontSize: "0.84rem", fontWeight: 500 }}
-              />
-            </MenuItem>
-
-            <MenuItem
               ref={exportButtonRef}
               onClick={(e) => {
                 e.stopPropagation();
@@ -1098,46 +1059,6 @@ export function EditorToolbar({
             </MenuItem>
           </Menu>
 
-          <Menu
-            anchorEl={historyAnchor}
-            open={historyOpen}
-            onClose={() => setHistoryAnchor(null)}
-            slotProps={{
-              paper: {
-                sx: {
-                  minWidth: 220,
-                  maxHeight: 320,
-                  p: 0.5,
-                },
-              },
-            }}
-          >
-            {versions.length === 0 && (
-              <MenuItem disabled>
-                <ListItemText
-                  primary="No history yet"
-                  primaryTypographyProps={{ fontSize: "0.84rem", fontWeight: 500 }}
-                />
-              </MenuItem>
-            )}
-            {versions
-              .slice()
-              .sort((a, b) => b.created_at - a.created_at)
-              .map((v) => (
-                <MenuItem
-                  key={v.id}
-                  onClick={() => {
-                    onSelectVersion(v.id);
-                    setHistoryAnchor(null);
-                  }}
-                >
-                  <ListItemText
-                    primary={new Date(v.created_at * 1000).toLocaleString()}
-                    primaryTypographyProps={{ fontSize: "0.84rem", fontWeight: 500 }}
-                  />
-                </MenuItem>
-              ))}
-          </Menu>
 
       {/* ── Row 2: formatting buttons (edit/split only) ───── */}
       {showFormatting && (
