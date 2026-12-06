@@ -47,13 +47,26 @@ function Bar({ width, height = 3, opacity = 0.18 }: { width: string; height?: nu
   );
 }
 
+/** Preview height shared by both shapes so cards in a row line up. */
+const PREVIEW_HEIGHT = 119;
+
+/**
+ * Page templates preview as a paper sheet; notes templates (and the blank
+ * page, which opens on the notes canvas) as a flat, continuous note.
+ */
+function previewShape(template?: DocumentTemplate) {
+  const isPage = template?.layout.canvasType === "page";
+  return isPage
+    ? { width: 92, height: PREVIEW_HEIGHT }
+    : { width: "100%", maxWidth: 150, height: PREVIEW_HEIGHT };
+}
+
 function MiniPreview({ template }: { template?: DocumentTemplate }) {
   if (!template) {
     return (
       <Box
         sx={{
-          width: 92,
-          aspectRatio: "8.5 / 11",
+          ...previewShape(),
           borderRadius: 0.75,
           border: "1.5px dashed",
           borderColor: (theme) => alpha(theme.palette.text.primary, 0.2),
@@ -68,15 +81,24 @@ function MiniPreview({ template }: { template?: DocumentTemplate }) {
     );
   }
 
+  const isPage = template.layout.canvasType === "page";
   return (
     <Box
       sx={{
-        width: 92,
-        aspectRatio: "8.5 / 11",
-        bgcolor: "background.paper",
+        ...previewShape(template),
         borderRadius: 0.75,
-        boxShadow: 2,
-        borderTop: `3px solid ${template.accent}`,
+        ...(isPage
+          ? {
+              bgcolor: "background.paper",
+              boxShadow: 2,
+              borderTop: `3px solid ${template.accent}`,
+            }
+          : {
+              // No sheet: the note runs on and fades out instead of ending
+              // at a page edge.
+              borderLeft: `3px solid ${template.accent}`,
+              maskImage: "linear-gradient(to bottom, #000 70%, transparent)",
+            }),
         p: 0.9,
         display: "flex",
         flexDirection: "column",
