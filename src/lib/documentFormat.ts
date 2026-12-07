@@ -161,6 +161,8 @@ function textFromNode(node: JSONContent | undefined): string {
   if (node.type === "text") return node.text ?? "";
   if (node.type === "hardBreak") return "\n";
   if (node.type === "pageBreak") return "\n";
+  // Headers/footers are page furniture: not the document's title or preview.
+  if (node.type === "pageHeader" || node.type === "pageFooter") return "";
 
   const childText = (node.content ?? []).map(textFromNode).join("");
   const blockTypes = new Set([

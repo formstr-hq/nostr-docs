@@ -1,5 +1,5 @@
 import { Extension, Node, type JSONContent } from "@tiptap/core";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Fragment, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
 import {
   Plugin,
   PluginKey,
@@ -18,15 +18,20 @@ import {
 } from "../../../lib/headerFooterDoc";
 
 /**
- * Header/footer band nodes: atoms whose content (a small rich doc) lives in an
- * attribute. They render hidden in the body; the page sheets show and edit them
- * through `setBand`. Being part of the doc means they save in the document
- * event and sync through live collaboration.
+ * Header/footer band nodes. Their content (paragraphs, tables, images, the
+ * three-column row, page fields, …) is real child content of the node, so it
+ * is part of the document — saved in the same event as the body and merged
+ * character by character by live collaboration (Yjs), like the body.
+ *
+ * The nodes are atoms: the body editor never puts its caret inside them and
+ * they render hidden in the body. The page sheets show and edit them through
+ * nested band editors bound to the node (see HeaderFooterBand).
  */
 function bandNode(name: string, tag: string) {
   return Node.create({
     name,
     group: "block",
+    content: "block*",
     atom: true,
     selectable: false,
     draggable: false,
@@ -61,20 +66,11 @@ function bandNode(name: string, tag: string) {
           renderHTML: (attributes: { source?: unknown }) =>
             attributes.source ? { "data-source": JSON.stringify(attributes.source) } : {},
         },
-        content: {
-          default: null,
-          parseHTML: (element: HTMLElement) => {
-            try {
-              return JSON.parse(element.getAttribute("data-content") ?? "null");
-            } catch {
-              return null;
-            }
-          },
-          renderHTML: (attributes: { content?: JSONContent | null }) =>
-            attributes.content
-              ? { "data-content": JSON.stringify(attributes.content) }
-              : {},
-        },
+        /**
+         * Legacy: band content stored as an attribute (before it became child
+         * content). Migrated into children when loaded.
+         */
+        content: { default: null, rendered: false },
       };
     },
 
@@ -83,7 +79,7 @@ function bandNode(name: string, tag: string) {
     },
 
     renderHTML({ HTMLAttributes }) {
-      return ["div", { ...HTMLAttributes, [tag]: "true", hidden: "hidden" }];
+      return ["div", { ...HTMLAttributes, [tag]: "true", hidden: "hidden" }, 0];
     },
 
     addStorage() {
@@ -126,6 +122,28 @@ function sectionOf(node: ProseMirrorNode): number {
   return Number(node.attrs.section) || 0;
 }
 
+/** A band node (and its position) for one band, variant and section. */
+export function findBandNode(
+  doc: ProseMirrorNode,
+  band: BandKind,
+  variant: BandVariant,
+  section: number,
+): Found | null {
+  return (
+    findBands(doc, bandNodeType(band)).find(
+      (f) => variantOf(f.node) === variant && sectionOf(f.node) === section,
+    ) ?? null
+  );
+}
+
+/** A band node's content as a band doc. */
+export function bandDocOf(node: ProseMirrorNode): JSONContent {
+  const children: JSONContent[] = [];
+  node.forEach((child) => children.push(child.toJSON()));
+  if (children.length === 0 && node.attrs.content) return node.attrs.content as JSONContent;
+  return { type: "doc", content: children.length > 0 ? children : [{ type: "paragraph" }] };
+}
+
 /** Every band variant per section in an editor doc (top level and pages). */
 export function bandsFromEditorDoc(doc: ProseMirrorNode): SectionBands {
   const sections: SectionBands = [];
@@ -134,12 +152,7 @@ export function bandsFromEditorDoc(doc: ProseMirrorNode): SectionBands {
       const section = sectionOf(node);
       const bands: DocBands = (sections[section] ??= { header: {}, footer: {} });
       const variant = variantOf(node);
-      if (!(variant in bands[kind])) {
-        bands[kind][variant] = (node.attrs.content as JSONContent | null) ?? {
-          type: "doc",
-          content: [{ type: "paragraph" }],
-        };
-      }
+      if (!(variant in bands[kind])) bands[kind][variant] = bandDocOf(node);
     }
   }
   return Array.from(sections, (entry) => entry ?? { header: {}, footer: {} });
@@ -161,6 +174,20 @@ export function pageCountOf(doc: ProseMirrorNode): number {
     if (child.type.name === "page") pages += 1;
   });
   return Math.max(1, pages);
+}
+
+/** Child nodes for band content (a band doc), in this schema. */
+function bandChildren(schema: Schema, content: JSONContent | null | undefined): Fragment {
+  const blocks = content?.type === "doc" ? content.content : undefined;
+  const nodes: ProseMirrorNode[] = [];
+  for (const block of blocks && blocks.length > 0 ? blocks : [{ type: "paragraph" }]) {
+    try {
+      nodes.push(schema.nodeFromJSON(block));
+    } catch {
+      // A block this schema can't hold is dropped, not the whole band.
+    }
+  }
+  return Fragment.from(nodes.length > 0 ? nodes : [schema.nodes.paragraph.create()]);
 }
 
 /**
@@ -185,9 +212,9 @@ function insertPos(doc: ProseMirrorNode, band: BandKind): number {
 const REMOVE_BAND_META = "removeHeaderFooterBand";
 
 /**
- * Keep exactly one node per band variant: restore a variant an edit removed
- * by accident (select-all + delete, backspace into it) and drop duplicates
- * (copy/paste), keeping the content it had.
+ * Keep exactly one node per band variant and section: restore one an edit
+ * removed by accident (select-all + delete, backspace into it) and drop
+ * duplicates (copy/paste), keeping its content.
  */
 function keepBands(
   oldState: EditorState,
@@ -209,13 +236,33 @@ function keepBands(
         const lost = !allowRemoval && found.length === 0 && previous.length > 0;
         if (!lost && found.length <= 1) continue;
 
-        const attrs = (found[0] ?? previous[0]).node.attrs;
+        const keep = (found[0] ?? previous[0]).node;
         tr = tr ?? newState.tr;
         for (const { node, pos } of [...found].reverse()) {
           tr.delete(pos, pos + node.nodeSize);
         }
-        tr.insert(insertPos(tr.doc, band), newState.schema.nodes[type].create(attrs));
+        tr.insert(insertPos(tr.doc, band), keep.type.create(keep.attrs, keep.content));
       }
+    }
+  }
+  if (tr) tr.setMeta("addToHistory", false);
+  return tr;
+}
+
+/** Move legacy attribute content (bands saved before) into child nodes. */
+function migrateLegacyBands(state: EditorState): Transaction | null {
+  let tr: Transaction | null = null;
+  for (const type of [PAGE_HEADER, PAGE_FOOTER]) {
+    const legacy = findBands(state.doc, type).filter(
+      (f) => f.node.attrs.content && f.node.childCount === 0,
+    );
+    for (const { node, pos } of legacy.reverse()) {
+      tr = tr ?? state.tr;
+      const replacement = node.type.create(
+        { ...node.attrs, content: null },
+        bandChildren(state.schema, node.attrs.content as JSONContent),
+      );
+      tr.replaceWith(pos, pos + node.nodeSize, replacement);
     }
   }
   if (tr) tr.setMeta("addToHistory", false);
@@ -225,7 +272,7 @@ function keepBands(
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     pageHeaderFooter: {
-      /** Set a band variant's content, creating the variant if needed. */
+      /** Replace a band variant's content, creating the variant if needed. */
       setBand: (
         band: BandKind,
         variant: BandVariant,
@@ -251,20 +298,15 @@ export const PageHeaderFooter = Extension.create({
         (band, variant, content, section = 0) =>
         ({ state, tr, dispatch }) => {
           const type = bandNodeType(band);
-          const existing = findBands(tr.doc, type).find(
-            (f) => variantOf(f.node) === variant && sectionOf(f.node) === section,
-          );
+          const existing = findBandNode(tr.doc, band, variant, section);
+          const children = bandChildren(state.schema, content);
           if (dispatch) {
             if (existing) {
-              tr.setNodeMarkup(existing.pos, undefined, {
-                ...existing.node.attrs,
-                variant,
-                content,
-              });
+              tr.replaceWith(existing.pos + 1, existing.pos + existing.node.nodeSize - 1, children);
             } else {
               tr.insert(
                 insertPos(tr.doc, band),
-                state.schema.nodes[type].create({ variant, content, section }),
+                state.schema.nodes[type].create({ variant, section }, children),
               );
             }
           }
@@ -294,6 +336,9 @@ export const PageHeaderFooter = Extension.create({
         key: new PluginKey("pageHeaderFooterBands"),
         appendTransaction: (transactions, oldState, newState) => {
           if (!transactions.some((tr) => tr.docChanged)) return null;
+          // Legacy attribute content becomes child content (also on load).
+          const migrated = migrateLegacyBands(newState);
+          if (migrated) return migrated;
           // Remote collab steps are already consistent on the peer that made them.
           if (transactions.some((tr) => tr.getMeta("y-sync$"))) return null;
           // Loading other content (setContent always sets `preventUpdate`) or a

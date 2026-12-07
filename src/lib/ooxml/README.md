@@ -23,10 +23,21 @@ DOCX package -> OOXML body AST -> rich document nodes
   original drawing XML for export. The import dialog uploads the extracted bytes
   as encrypted Blossom blobs, so the stored document holds only a blob
   reference; legacy/device-only imports may still carry data URLs.
-- `sections.ts` — parses `w:sectPr`, page size/margins and the referenced
-  header/footer parts; projects them into the app's `PageLayout`, and writes
-  page size/orientation/margins back on export. The raw parts stay in the
-  package.
+- `sections.ts` — parses every `w:sectPr` (the one ending each section, and
+  the body's final one): page size/orientation/margins, projected into the
+  app's `PageLayout` (first section) and per-section overrides, and written
+  back per section on export.
+- `headerFooter.ts` — imports header/footer parts as rich bands, per section
+  and variant (default / first page / even pages), following Word's
+  inheritance: run formatting, tab-aligned lines (→ three-column rows),
+  tables, inline and anchored images (position and wrap kept), simple and
+  complex fields (PAGE, NUMPAGES, DATE, …; HYPERLINK becomes a link). Each
+  block keeps its original XML, properties and a fingerprint.
+- `headerFooterWriter.ts` — writes bands back: an untouched band keeps its
+  part byte-for-byte; in an edited band, unchanged blocks are written
+  verbatim and edited paragraphs keep their original `w:pPr`/`w:rPr`. New
+  variants/sections get parts, relationships and references; `titlePg` and
+  `evenAndOddHeaders` follow the variants shown.
 - `rich.ts` — maps supported OOXML blocks into the canonical ProseMirror model.
   Unsupported blocks become `ooxmlBlock` placeholders carrying their raw XML.
 - `writer.ts` — writes edited rich paragraphs/tables back into the original
@@ -35,8 +46,10 @@ DOCX package -> OOXML body AST -> rich document nodes
   - package parts are preserved
   - `document.xml` round-trips without edits
   - editing paragraph text and table-cell text works
-  - page size, margins, header and footer text are reported
+  - page size and margins, and every imported header/footer band, are reported
   - other package parts stay byte-identical after an edit
+  - untouched bands export losslessly; an edited band changes only its part,
+    keeps its unchanged blocks verbatim and its edited paragraphs' properties
 
 The active import/export path uses this adapter. Mammoth has been removed.
 
@@ -60,8 +73,10 @@ Fixtures live in `tests/fixtures/docx/`.
   export. Replacing or resizing an image is a later slice.
 - The original DOCX package is uploaded once to Blossom and referenced from the
   envelope when the page is published; device-only imports keep it inline.
-- Anything else (drawings, hyperlinks, bookmarks, fields, content controls,
-  footnotes, …) is a **raw block** and is re-emitted verbatim.
+- In the body, anything else (drawings, hyperlinks, bookmarks, fields,
+  content controls, footnotes, …) is a **raw block** and is re-emitted
+  verbatim. Headers/footers are converted fully instead (see
+  `headerFooter.ts`), because untouched parts are kept byte-for-byte anyway.
 - Non-dirty paragraphs are re-emitted from their original XML, so no attributes
   or unknown children are lost.
 - Dirty paragraphs are rebuilt from their run text while preserving the original
@@ -73,11 +88,11 @@ This gives us a lossless floor while the editable surface grows.
 
 1. Vertical merges and complex/nested tables.
 2. Image replacement and resizing.
-3. Field results and page numbers in headers/footers (`w:fldChar`/`w:instrText`).
-4. Footnotes/endnotes, comments and tracked changes as editable content.
-5. Floating objects and content controls.
-6. Writing header/footer text edits back into the DOCX package.
-7. Preserve richer run formatting when editing imported text.
+3. Footnotes/endnotes, comments and tracked changes as editable content.
+4. Text wrapping around floating objects (positions are kept; text does not
+   flow around them yet); content controls in the body.
+5. Continuous sections (a section starting mid-page imports as a new page).
+6. Preserve richer run formatting when editing imported body text.
 
 Every step should add a fixture to `tests/fixtures/docx/` and a fidelity check to
 `scripts/ooxml-fidelity.ts`.

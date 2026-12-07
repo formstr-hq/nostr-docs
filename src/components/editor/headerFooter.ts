@@ -177,8 +177,21 @@ const BandSourceAttribute = Extension.create({
  * formatting, lists, tables, images, links) plus the three-column row and
  * page fields, without page-level structure (pages, page breaks).
  */
+/**
+ * The band-only node types (three-column row, page fields) and the source
+ * attribute. The body editor registers them too: band content lives in the
+ * body document as real child nodes of the header/footer nodes.
+ */
+export const bandSchemaExtensions: Extensions = [
+  BandRow,
+  BandCell,
+  PageFieldCommands,
+  BandSourceAttribute,
+];
+
 export const headerFooterExtensions: Extensions = [
-  StarterKit.configure({ paragraph: false, heading: false, link: false }),
+  // No trailing paragraph: a band is exactly its node's content.
+  StarterKit.configure({ paragraph: false, heading: false, link: false, trailingNode: false }),
   AlignableParagraph,
   AlignableHeading,
   Link.configure({ openOnClick: false }),
@@ -194,10 +207,7 @@ export const headerFooterExtensions: Extensions = [
   TableCell,
   EncryptedFileNode,
   OoxmlImage,
-  BandRow,
-  BandCell,
-  PageFieldCommands,
-  BandSourceAttribute,
+  ...bandSchemaExtensions,
 ];
 
 /**

@@ -94,9 +94,10 @@ export async function docxToRichDocument(
     attrs: {
       variant: band.variant,
       section: band.section,
-      content: band.content,
       source: { partName: band.partName, fingerprint: band.fingerprint },
     },
+    // The band's blocks are the node's children (real document content).
+    content: band.content.content ?? [{ type: "paragraph" }],
   });
   const doc: JSONContent = {
     ...body,
@@ -164,7 +165,11 @@ function bandsForExport(doc: JSONContent): BandForExport[] {
         kind,
         variant,
         section: Number(node.attrs?.section) || 0,
-        content: node.attrs?.content ?? { type: "doc", content: [{ type: "paragraph" }] },
+        // Band content is the node's children (an attribute in older docs).
+        content:
+          node.content && node.content.length > 0
+            ? { type: "doc", content: node.content }
+            : (node.attrs?.content ?? { type: "doc", content: [{ type: "paragraph" }] }),
         source: (node.attrs?.source as BandSource | null) ?? null,
       });
     }

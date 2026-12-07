@@ -1140,7 +1140,7 @@ function pagedPrintDocument(
       @media screen { .pagedjs_pages { background: #e5e7eb; } .pagedjs_page { background: #fff; margin: 0 auto 1rem; box-shadow: 0 2px 8px rgba(0,0,0,.15); } }
     </style>
     <script>window.PagedConfig = { auto: true };</script>
-    <script src="${new URL(pagedPolyfillUrl, window.location.href).href}"></script>
+    <script src="${new URL(pagedPolyfillUrl, window.location.href).href}" onerror="window.__pagesPagedFailed = true"></script>
     <script>
       (function () {
         var sections = ${JSON.stringify(sectionsHtml).replace(/</g, "\\u003c")};
@@ -1203,15 +1203,32 @@ export async function exportAsPdf(
 
   await waitForImagesInWindow(printWindow);
   // Paged.js lays the document out into printed pages first.
+  type PagedWindow = Window & { __pagesPaginated?: boolean; __pagesPagedFailed?: boolean };
+  const paged = printWindow as PagedWindow;
   const started = Date.now();
   while (
-    !(printWindow as Window & { __pagesPaginated?: boolean }).__pagesPaginated &&
+    !paged.__pagesPaginated &&
+    !paged.__pagesPagedFailed &&
     Date.now() - started < 20_000 &&
     !printWindow.closed
   ) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   if (printWindow.closed) return;
+  if (!paged.__pagesPaginated) {
+    // Paged.js didn't load or run: print the per-sheet layout instead (each
+    // page sheet with its own header and footer, as in the HTML export).
+    console.warn("PDF export: pagination unavailable, printing page sheets as laid out.");
+    const fallback = styledHtmlDocument(
+      paginateWithBands(exportHtml, options.bands, options),
+      title,
+      layout,
+    );
+    printWindow.document.open();
+    printWindow.document.write(fallback);
+    printWindow.document.close();
+    await waitForImagesInWindow(printWindow);
+  }
 
   // Trigger print after content, images and pagination are ready.
   printWindow.addEventListener("afterprint", () => printWindow.close());

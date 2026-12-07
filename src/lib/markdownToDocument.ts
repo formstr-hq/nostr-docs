@@ -14,6 +14,7 @@ import { OoxmlBlock } from "../components/editor/extensions/OoxmlBlock";
 import { OoxmlImage } from "../components/editor/extensions/OoxmlImage";
 import { Page } from "../components/editor/extensions/Page";
 import { PageHeaderFooter } from "../components/editor/extensions/PageHeaderFooter";
+import { bandSchemaExtensions } from "../components/editor/headerFooter";
 import MarkdownIt from "markdown-it";
 import { Indent } from "../components/editor/extensions/Indent";
 import { EncryptedFileNode } from "../components/editor/extensions/EncryptedFileNode";
@@ -47,6 +48,7 @@ const documentExtensions = [
   OoxmlImage,
   Page,
   PageHeaderFooter,
+  ...bandSchemaExtensions,
   Indent,
   EncryptedFileNode,
   CommentHighlight,

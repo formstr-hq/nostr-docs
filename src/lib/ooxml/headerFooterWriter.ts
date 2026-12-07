@@ -647,6 +647,14 @@ async function writeSectionBands(
         (band.source!.partName === "" && !existingRef));
     if (unchanged) continue;
 
+    // An imported band whose blocks lost their source info (a schema change
+    // or merge dropping the `ooxml` attribute) still exports, but fully
+    // regenerated: say so, it means Word formatting is being lost.
+    if (band.source?.partName && !JSON.stringify(band.content).includes('"ooxml":{')) {
+      console.warn(
+        `DOCX export: ${band.kind}/${band.variant} lost its Word source info; regenerating it in full.`,
+      );
+    }
     const partName = existingPart && pkg.hasPart(existingPart)
       ? existingPart
       : nextPartName(pkg, band.kind, state.taken);

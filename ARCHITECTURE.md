@@ -179,6 +179,38 @@ handleDelete()
 
 ---
 
+## Headers, Footers and Sections
+
+Running headers/footers are **document content**, not layout:
+
+- They are `pageHeader` / `pageFooter` nodes in the ProseMirror document whose
+  children are the band's blocks (paragraphs, tables, images, the
+  left/center/right `bandRow`, `pageField` fields). The nodes are atoms, hidden
+  in the body; each page sheet shows and edits them through a nested band
+  editor bound to the node (local steps are mapped into the body, body changes
+  come back as a minimal diff). They are saved in the same encrypted event as
+  the body and merge character by character in live collaboration.
+- Attributes: `variant` (`default`, `first`, `even` — Word's "different first
+  page" / "different odd & even"), `section`, and `source` (the imported DOCX
+  part and a fingerprint, so untouched bands export byte-for-byte). Imported
+  blocks carry an `ooxml` attribute (original XML, properties, fingerprint);
+  DOCX export warns if an imported band arrives without it.
+- **Sections** (`src/lib/sections.ts`): a section break is a page break, or a
+  page sheet, with `section` settings (page-setup overrides). Section 0 is the
+  document `PageLayout`; later sections inherit and override. A section with
+  no header/footer of its own uses the previous section's ("link to
+  previous").
+- **Exports**: HTML renders one section per page sheet; PDF paginates with
+  Paged.js (real printed pages, per-page variants and page numbers; falls back
+  to per-sheet layout if the library can't load); DOCX writes real
+  header/footer parts per section and variant (see `src/lib/ooxml/README.md`).
+- **Legacy layouts and templates**: a `PageLayout.header/footer` with
+  plain-text slots (templates, and layouts saved before headers became
+  content) is shown as the default band and moved into the document on the
+  next save. Pages that are never saved again keep the layout form, which
+  keeps rendering. Bands saved with their content in a node attribute (an
+  early form) are converted to child content when loaded.
+
 ## Key Source Files
 
 | File | Role |

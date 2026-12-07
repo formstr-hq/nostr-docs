@@ -11,6 +11,10 @@ import {
 } from "react";
 import { Box, Button, Checkbox, FormControlLabel, Menu, MenuItem } from "@mui/material";
 import type { JSONContent, Editor } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Transaction } from "@tiptap/pm/state";
+import { Step, StepMap } from "@tiptap/pm/transform";
+import { bandDocOf, findBandNode } from "./extensions/PageHeaderFooter";
 import { EditorContent, useEditor } from "@tiptap/react";
 import {
   bandForPage,
@@ -44,7 +48,8 @@ type HeaderFooterEditing = {
   /** `${instance}:${band}` of the band being edited, if any. */
   activeKey: string | null;
   setActiveKey: (key: string | null) => void;
-  onChange: (band: BandKind, variant: BandVariant, doc: JSONContent, section: number) => void;
+  /** The body editor: bands are nodes in its document. */
+  bodyEditor: Editor | null;
   /** Turn "different first page" / "different odd & even" on or off for a section. */
   setVariantEnabled: (variant: "first" | "even", enabled: boolean, section: number) => void;
   /** Word's "Link to previous" for a section's header or footer. */
@@ -79,37 +84,55 @@ const VARIANT_LABELS: Record<BandVariant, string> = {
   even: "Even page ",
 };
 
+/** Meta on band-editor transactions that mirror the body document. */
+const FROM_BODY = "bandFromBody";
+
+/**
+ * A band's editor on one page sheet, bound to the band node in the body
+ * document (ProseMirror's nested-editor pattern): local steps are mapped into
+ * the body at the node's position, and body changes to the node — another
+ * page's editor, or collaborators merged by Yjs — come back as a minimal diff
+ * that keeps the caret. So band text merges character by character, like the
+ * body.
+ */
 function BandEditor({
-  doc,
+  band,
   variant,
+  section,
+  fallback,
+  bodyEditor,
   active,
   label,
-  onChange,
   onDone,
   setSlotEditor,
-  pointer,
+  pointerRef,
   editorRef,
 }: {
-  doc: JSONContent | undefined;
-  /** Which variant this page shows; switching it reloads the editor. */
+  band: BandKind;
   variant: BandVariant;
+  /** The section whose band this is (its own, or the one it links to). */
+  section: number;
+  /** Shown while the band has no node (a template's text slots, or empty). */
+  fallback: JSONContent | undefined;
+  bodyEditor: Editor | null;
   active: boolean;
   label: string;
-  onChange: (doc: JSONContent) => void;
   onDone: () => void;
   setSlotEditor: HeaderFooterEditing["setSlotEditor"];
   /** Where the activating click landed, to put the caret there. */
-  pointer: MutableRefObject<{ x: number; y: number } | null>;
+  pointerRef: MutableRefObject<{ x: number; y: number } | null>;
   editorRef: MutableRefObject<Editor | null>;
 }) {
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
 
+  const initial = () => {
+    const target = bodyEditor ? findBandNode(bodyEditor.state.doc, band, variant, section) : null;
+    return target ? bandDocOf(target.node) : (fallback ?? emptyBandDoc());
+  };
   const editor = useEditor({
     extensions: headerFooterExtensions,
-    content: doc ?? emptyBandDoc(),
+    content: initial(),
     editable: false,
     editorProps: {
       attributes: { "aria-label": label, class: "header-footer-band" },
@@ -121,14 +144,122 @@ function BandEditor({
         return false;
       },
     },
-    onUpdate: ({ editor: current }) => {
-      if (current.isEditable) onChangeRef.current(current.getJSON());
-    },
   });
 
   useEffect(() => {
     editorRef.current = editor;
   }, [editor, editorRef]);
+
+  // Local edits → the body document.
+  useEffect(() => {
+    if (!editor || !bodyEditor) return;
+    let seen = !!findBandNode(bodyEditor.state.doc, band, variant, section);
+    const forward = ({
+      transaction,
+      appendedTransactions = [],
+    }: {
+      transaction: Transaction;
+      appendedTransactions?: Transaction[];
+    }) => {
+      // Every local change, including what plugins append (also after a sync
+      // from the body), so this editor and the band node never drift apart.
+      const local = [
+        ...(transaction.getMeta(FROM_BODY) ? [] : [transaction]),
+        ...appendedTransactions,
+      ].filter((tr) => tr.docChanged);
+      // Only the band being edited writes; read-only copies on other pages
+      // are re-synced from the body by the next diff.
+      if (local.length === 0 || !editor.isEditable) return;
+      const target = findBandNode(bodyEditor.state.doc, band, variant, section);
+      if (!target) {
+        // Removed elsewhere (e.g. "different first page" turned off by a
+        // collaborator): stop editing rather than bring it back.
+        if (seen) {
+          onDoneRef.current();
+          return;
+        }
+        // First edit of a band that has no node yet: create it.
+        bodyEditor.commands.setBand(band, variant, editor.getJSON(), section);
+        seen = true;
+        return;
+      }
+      seen = true;
+      const tr = bodyEditor.state.tr;
+      const offset = StepMap.offset(target.pos + 1);
+      let mapped = true;
+      for (const step of local.flatMap((tr) => tr.steps)) {
+        try {
+          const outer = Step.fromJSON(bodyEditor.schema, step.toJSON()).map(offset);
+          if (!outer || tr.maybeStep(outer).failed) {
+            mapped = false;
+            break;
+          }
+        } catch {
+          mapped = false;
+          break;
+        }
+      }
+      if (!mapped) {
+        // Out of sync (should not happen): replace the band's content.
+        bodyEditor.commands.setBand(band, variant, editor.getJSON(), section);
+        return;
+      }
+      bodyEditor.view.dispatch(tr.setMeta("addToHistory", false));
+    };
+    editor.on("transaction", forward);
+    return () => {
+      editor.off("transaction", forward);
+    };
+  }, [editor, bodyEditor, band, variant, section]);
+
+  // Body document → this editor (minimal diff, caret preserved).
+  useEffect(() => {
+    if (!editor || !bodyEditor) return;
+    let last: ProseMirrorNode | null = null;
+    const follow = () => {
+      const target = findBandNode(bodyEditor.state.doc, band, variant, section);
+      if (!target || target.node === last) return;
+      last = target.node;
+      let next: ProseMirrorNode;
+      try {
+        next = editor.schema.nodeFromJSON(bandDocOf(target.node));
+      } catch {
+        return;
+      }
+      const current = editor.state.doc;
+      const start = current.content.findDiffStart(next.content);
+      if (start == null) return;
+      const end = current.content.findDiffEnd(next.content);
+      if (!end) return;
+      let { a: endA, b: endB } = end;
+      const overlap = start - Math.min(endA, endB);
+      if (overlap > 0) {
+        endA += overlap;
+        endB += overlap;
+      }
+      editor.view.dispatch(
+        editor.state.tr
+          .replace(start, endA, next.slice(start, endB))
+          .setMeta(FROM_BODY, true)
+          .setMeta("addToHistory", false),
+      );
+    };
+    follow();
+    bodyEditor.on("transaction", follow);
+    return () => {
+      bodyEditor.off("transaction", follow);
+    };
+  }, [editor, bodyEditor, band, variant, section]);
+
+  // No node yet: show the fallback (template slots, or an empty band).
+  useEffect(() => {
+    if (!editor || active) return;
+    if (bodyEditor && findBandNode(bodyEditor.state.doc, band, variant, section)) return;
+    const next = fallback ?? emptyBandDoc();
+    if (JSON.stringify(editor.getJSON()) !== JSON.stringify(next)) {
+      editor.commands.setContent(next, { emitUpdate: false });
+    }
+  }, [editor, bodyEditor, band, variant, section, fallback, active]);
 
   // Activate / deactivate in place: the same editor, editable or not.
   useEffect(() => {
@@ -139,15 +270,15 @@ function BandEditor({
       return;
     }
     setSlotEditor(() => editor);
-    const at = pointer.current;
-    pointer.current = null;
+    const at = pointerRef.current;
+    pointerRef.current = null;
     const pos = at ? editor.view.posAtCoords({ left: at.x, top: at.y })?.pos : null;
     if (typeof pos === "number") {
       editor.chain().focus().setTextSelection(pos).run();
     } else {
       editor.commands.focus("start");
     }
-  }, [active, editor, setSlotEditor, pointer]);
+  }, [active, editor, setSlotEditor, pointerRef]);
 
   useEffect(
     () => () => {
@@ -155,25 +286,6 @@ function BandEditor({
     },
     [editor, setSlotEditor],
   );
-
-  // Follow the document (edits on another page, collaborators) when idle.
-  useEffect(() => {
-    if (!editor || active) return;
-    const next = doc ?? emptyBandDoc();
-    if (JSON.stringify(editor.getJSON()) !== JSON.stringify(next)) {
-      editor.commands.setContent(next, { emitUpdate: false });
-    }
-  }, [doc, active, editor]);
-
-  // The page switched variant (e.g. "different first page" turned on) while
-  // being edited: keep editing, now the variant this page shows.
-  const shownVariant = useRef(variant);
-  useEffect(() => {
-    if (!editor || shownVariant.current === variant) return;
-    shownVariant.current = variant;
-    editor.commands.setContent(doc ?? emptyBandDoc(), { emitUpdate: false });
-    if (active) editor.commands.focus("start");
-  }, [variant, doc, active, editor]);
 
   return <EditorContent editor={editor} />;
 }
@@ -509,14 +621,16 @@ export function HeaderFooterBand({
         value={{ pageIndex, pageCount: editing.pageCount, sectionPageCount, ...editing.fieldContext }}
       >
         <BandEditor
-          doc={doc}
+          band={band}
           variant={variant}
+          section={owner}
+          fallback={doc}
+          bodyEditor={editing.bodyEditor}
           active={active}
           label={label}
-          onChange={(next) => editing.onChange(band, variant, next, owner)}
           onDone={() => editing.setActiveKey(null)}
           setSlotEditor={editing.setSlotEditor}
-          pointer={pointer}
+          pointerRef={pointer}
           editorRef={editorRef}
         />
       </BandPageContext.Provider>

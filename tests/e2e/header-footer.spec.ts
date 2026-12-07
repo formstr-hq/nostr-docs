@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import JSZip from "jszip";
 import {
   band,
@@ -118,9 +119,11 @@ test("an empty header can be added from the page margin", async ({ page }) => {
   await page.keyboard.press("Escape");
 
   await expect(band(page, "header")).toContainText("Draft v2");
-  const body = page.locator("[data-pages-content]").first();
-  await expect(body).toContainText("Body text");
-  await expect(body).not.toContainText("Draft v2");
+  // The band's text is document content, hidden in the body: never visible there.
+  const visibleBody = () =>
+    page.locator("[data-pages-content]").first().evaluate((el) => (el as HTMLElement).innerText);
+  await expect.poll(visibleBody).toContain("Body text");
+  await expect.poll(visibleBody).not.toContain("Draft v2");
 });
 
 test("page numbers and a different first page, on screen and in exports", async ({
@@ -152,6 +155,8 @@ test("page numbers and a different first page, on screen and in exports", async 
   await page.keyboard.press("Escape");
   await expect(band(page, "header", 0)).toHaveAttribute("data-variant", "first");
   await expect(band(page, "header", 0)).toContainText("Cover");
+  // Typing in the new band edits only the band, never the body.
+  await expect(editorSurface(page).locator("h1").first()).toHaveText("Brand partnership proposal");
   await expect(band(page, "header", 1)).toHaveAttribute("data-variant", "default");
   await expect(band(page, "header", 1)).toContainText("NORTHWIND STUDIO");
   await expect(band(page, "footer", 1)).toContainText("Page 2 of 2");
@@ -442,13 +447,21 @@ test("PDF export paginates with Paged.js: variants and page numbers per printed 
   await insertField(page, "Page count");
   await page.getByLabel("Different first page").click();
   await page.keyboard.press("Escape");
-  // Long content so the first sheet overflows onto more printed pages.
+  // Long content so the first sheet overflows onto more printed pages
+  // (inserted in one step: typing it key by key is slow on CI runners).
   await editorSurface(page).getByText("Sincerely,").click();
   await page.keyboard.press("End");
-  for (let i = 0; i < 40; i += 1) {
-    await page.keyboard.press("Enter");
-    await page.keyboard.type(`Filler paragraph ${i} to push the letter onto another page.`);
-  }
+  await page.evaluate(() => {
+    const element = document.querySelector(".tiptap") as HTMLElement & {
+      editor: { chain(): { focus(): { insertContent(html: string): { run(): void } } } };
+    };
+    const filler = Array.from(
+      { length: 40 },
+      (_, i) => `<p>Filler paragraph ${i} to push the letter onto another page.</p>`,
+    ).join("");
+    element.editor.chain().focus().insertContent(filler).run();
+  });
+  await expect(editorSurface(page).getByText("Filler paragraph 39")).toBeVisible();
 
   await page.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: /Export/ }).click();
@@ -694,4 +707,150 @@ test("Word sections import with inheritance and export their own sectPr", async 
   expect(sectPrs[1]).not.toMatch(/w:headerReference/);
   expect(sectPrs[1]).toMatch(/w:footerReference/);
   expect(sectPrs[1]).toContain('w:orient="landscape"');
+});
+
+test("two people typing in the same header merge, and a removed variant stays removed", async ({
+  page,
+  browser,
+}) => {
+  // Owner: a letterhead in page view with a saved header, shared for editing.
+  await newLetterhead(page);
+  await editBandCell(page, "header", 1);
+  await page.keyboard.type("Draft");
+  await page.keyboard.press("Escape");
+  await save(page);
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
+  await dialog.getByRole("switch", { name: "Can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+  await dialog.getByRole("button", { name: "Generate Link" }).click();
+  await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
+  await closeShareDialog(page);
+  const shareLink = page.url();
+
+  const context = await browser.newContext();
+  const collaborator = await context.newPage();
+  await loginAsGuest(collaborator);
+  await collaborator.goto(shareLink);
+  await unlockAfterReload(collaborator);
+  for (const p of [page, collaborator]) {
+    await p.getByRole("button", { name: "More actions" }).click();
+    await p.getByRole("menuitem", { name: "Visual editor" }).click();
+    await expect(band(p, "header")).toContainText("Draft", { timeout: 20_000 });
+  }
+  // Wait until live sync really runs both ways (a body edit round-trips);
+  // "Connecting…" can be absent before the session has even started.
+  await editorSurface(page).getByText("Sincerely,").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" (synced)");
+  await expect(editorSurface(collaborator).getByText("Sincerely, (synced)")).toBeVisible({
+    timeout: 20_000,
+  });
+  for (const p of [page, collaborator]) {
+    await expect(p.getByText(/Connecting/)).toBeHidden({ timeout: 20_000 });
+  }
+
+  // Both edit the same header at the same time: owner in the left cell,
+  // collaborator in the right one. Both edits survive on both screens.
+  await editBandCell(page, "header", 0);
+  await editBandCell(collaborator, "header", 2);
+  await Promise.all([
+    page.keyboard.type(" OWNER", { delay: 40 }),
+    collaborator.keyboard.type(" GUEST", { delay: 40 }),
+  ]);
+  for (const p of [page, collaborator]) {
+    await expect(band(p, "header")).toContainText("OWNER", { timeout: 15_000 });
+    await expect(band(p, "header")).toContainText("GUEST", { timeout: 15_000 });
+  }
+
+  // The collaborator works in a first-page header while the owner turns
+  // "different first page" off: the variant stays off (not brought back).
+  await collaborator.keyboard.press("Escape");
+  await editBandCell(collaborator, "header", 1);
+  await collaborator.getByLabel("Different first page").click();
+  await collaborator.keyboard.type("Cover");
+  await expect(band(page, "header")).toHaveAttribute("data-variant", "first", { timeout: 15_000 });
+  await page.keyboard.press("Escape");
+  await editBandCell(page, "header", 1);
+  await page.getByLabel("Different first page").click();
+  await expect(band(page, "header")).toHaveAttribute("data-variant", "default");
+  await collaborator.keyboard.type(" more");
+  await expect(band(collaborator, "header")).toHaveAttribute("data-variant", "default", {
+    timeout: 15_000,
+  });
+  await page.waitForTimeout(1500);
+  await expect(band(page, "header")).toHaveAttribute("data-variant", "default");
+
+  await context.close();
+});
+
+test("an imported Word header keeps its paragraph formatting through the editor", async ({
+  page,
+}) => {
+  // The resume header line has a bottom border and a right tab stop; editing
+  // its text in the app must keep both (source info survives the editor,
+  // the body schema and the step mapping).
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  await loginAsGuest(page);
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await page.getByRole("menuitem", { name: /Import pages/ }).click();
+  const importDialog = page.getByRole("dialog").filter({ hasText: "Import pages" });
+  await importDialog
+    .getByLabel("Choose Markdown or zip files")
+    .setInputFiles([join(process.cwd(), "tests/fixtures/docx/resume-sidebar.docx")]);
+  await importDialog.getByRole("button", { name: "Import 1 page" }).click();
+  await expect(importDialog.getByText("Imported 1 page.")).toBeVisible({ timeout: 30_000 });
+  await importDialog.getByRole("button", { name: "View pages" }).click();
+  await page.getByRole("heading", { name: "Alex Morgan", exact: true }).first().click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Visual editor" }).click();
+
+  const header = band(page, "header");
+  await expect(header).toContainText("ALEX MORGAN", { timeout: 20_000 });
+  await header.getByText("ALEX MORGAN").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" (edited)");
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /Word/ }).click();
+  const zip = await JSZip.loadAsync(await readFile(await (await download).path()));
+  const headers = await Promise.all(
+    Object.keys(zip.files)
+      .filter((name) => /^word\/header\d+\.xml$/.test(name))
+      .map((name) => zip.file(name)!.async("string")),
+  );
+  const edited = headers.find((xml) => xml.includes("(edited)"));
+  expect(edited).toBeTruthy();
+  expect(edited).toMatch(/<w:pBdr>[\s\S]*w:color="DBEAFE"/);
+  expect(edited).toMatch(/<w:tab w:val="right" w:pos="9360"\/>/);
+  expect(warnings.filter((text) => text.includes("lost its Word source info"))).toEqual([]);
+});
+
+test("PDF export still prints headers when Paged.js cannot load", async ({ page }) => {
+  await page.context().addInitScript(() => {
+    window.print = () => {};
+  });
+  await newLetterhead(page);
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  // Simulate the pagination library failing to load: offline, the print
+  // window can't fetch it.
+  await page.context().setOffline(true);
+  const popupPromise = page.waitForEvent("popup");
+  await page.getByRole("menuitem", { name: /PDF/ }).click();
+  const popup = await popupPromise;
+  // Falls back to the page-sheet layout, each sheet with its header/footer.
+  await expect(popup.locator("section.pages-page header.pages-header")).toContainText(
+    "NORTHWIND STUDIO",
+    { timeout: 20_000 },
+  );
+  await expect(popup.locator("section.pages-page footer.pages-footer")).toContainText(
+    "northwind.studio",
+  );
 });

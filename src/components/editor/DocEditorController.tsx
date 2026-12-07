@@ -28,7 +28,6 @@ import { useNavigate, useBlocker } from "react-router-dom";
 import { finalizeEvent, generateSecretKey, getPublicKey, getEventHash, nip19, type Event } from "nostr-tools";
 import { bytesToHex, hexToBytes } from "nostr-tools/utils";
 import { useEditor, useEditorState, type Editor } from "@tiptap/react";
-import type { JSONContent } from "@tiptap/core";
 import {
   DOMParser as ProseMirrorDOMParser,
   type Node as ProseMirrorNode,
@@ -72,6 +71,7 @@ import {
   type SectionSetup,
 } from "../../lib/sections";
 import { HeaderFooterEditingProvider } from "./HeaderFooterBand";
+import { bandSchemaExtensions } from "./headerFooter";
 import {
   bandDocFromSlots,
   emptyBandDoc,
@@ -1080,6 +1080,9 @@ Date: ${date} · Mood: ____
       OoxmlImage,
       Page,
       PageHeaderFooter,
+      // Band content (three-column rows, page fields, source info) lives in
+      // this document as children of the header/footer nodes.
+      ...bandSchemaExtensions,
       Indent,
       PageBreak,
       GhostTextSuggestion,
@@ -1504,9 +1507,7 @@ Date: ${date} · Mood: ____
     editable: isRichDocument && !isViewOnly && mode === "edit",
     activeKey: activeSlotKey,
     setActiveKey: setActiveSlotKey,
-    onChange: (band: BandKind, variant: BandVariant, doc: JSONContent, section: number) => {
-      editor?.commands.setBand(band, variant, doc, section);
-    },
+    bodyEditor: editor,
     setVariantEnabled: (variant: "first" | "even", enabled: boolean, section: number) => {
       if (!editor) return;
       // Like Word, the choice applies to the header and the footer together,

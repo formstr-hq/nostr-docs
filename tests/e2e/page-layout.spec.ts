@@ -110,8 +110,8 @@ test("page layout, alignment, and page breaks survive save + reload", async ({
   }
   await page.keyboard.press("Escape");
 
-  await expect(page.getByText("ACME Inc")).toBeVisible();
-  await expect(page.getByText("Confidential")).toBeVisible();
+  await expect(page.getByText("ACME Inc").filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText("Confidential").filter({ visible: true }).first()).toBeVisible();
 
   const pageBox = page.locator("[data-pages-page]");
   await expect(pageBox).toBeVisible();
@@ -139,7 +139,7 @@ test("page layout, alignment, and page breaks survive save + reload", async ({
   await expect(page.getByRole("heading", { name: unique })).toBeVisible({
     timeout: 20_000,
   });
-  await expect(page.getByText("ACME Inc").first()).toBeVisible();
+  await expect(page.getByText("ACME Inc").filter({ visible: true }).first()).toBeVisible();
   await expect(page.getByText("Footer text").first()).toBeVisible();
   await expect(page.locator("[data-pages-page]")).toHaveCount(2);
 
