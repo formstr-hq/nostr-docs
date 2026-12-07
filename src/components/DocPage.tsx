@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
-import { useParams, useLocation, useOutletContext } from "react-router-dom";
+import {
+  useParams,
+  useLocation,
+  useNavigate,
+  useOutletContext,
+} from "react-router-dom";
 import { useDocumentContext } from "../contexts/DocumentContext";
 import { fetchDocumentByNaddr } from "../nostr/fetchFile";
 import { useRelays } from "../contexts/RelayContext";
@@ -11,6 +16,7 @@ import { saveLocalDocState } from "../lib/localStore";
 import { cacheLocalEvents } from "../dataLayer";
 import { resolveSharedDocument } from "../nostr/sharedDoc";
 import { useUser } from "../contexts/UserContext";
+import { KIND_RICH_DOCUMENT, upgradedDocumentAddress } from "../nostr/kinds";
 
 import { useSharedPages } from "../contexts/SharedDocsContext";
 
@@ -21,6 +27,7 @@ export default function DocPage({
 }) {
   const { naddr } = useParams<{ naddr: string }>();
   const location = useLocation();
+  const navigate = useNavigate();
   const outletCtx = useOutletContext<{ textSuggest?: TextSuggestHook } | null>();
   const fallbackTextSuggest = useTextSuggest();
   const textSuggest = textSuggestOverride ?? outletCtx?.textSuggest ?? fallbackTextSuggest;
@@ -53,12 +60,14 @@ export default function DocPage({
     let address: string;
     let owner: string;
     let dTag: string;
+    let kind = 0;
     try {
       const decoded = nip19.decode(naddr);
       if (decoded.type !== "naddr") throw new Error("Not an naddr");
       owner = decoded.data.pubkey;
       dTag = decoded.data.identifier;
-      address = `${decoded.data.kind}:${owner}:${dTag}`;
+      kind = decoded.data.kind;
+      address = `${kind}:${owner}:${dTag}`;
     } catch (err) {
       console.error("Invalid naddr:", naddr, err);
       setInvalid(true);
@@ -76,10 +85,28 @@ export default function DocPage({
     }
     setDecodedKeys(keys);
 
+    // A personal legacy page that was upgraded lives at the rich kind with the
+    // same author and d-tag. Shared links (viewKey) are never upgraded.
+    const upgradedAddress = keys.viewKey ? null : upgradedDocumentAddress(address);
+    const redirectToUpgraded = () => {
+      const richNaddr = nip19.naddrEncode({
+        kind: KIND_RICH_DOCUMENT,
+        pubkey: owner,
+        identifier: dTag,
+      });
+      navigate(`/doc/${richNaddr}${location.hash}`, { replace: true });
+    };
+    if (upgradedAddress && documents.has(upgradedAddress)) {
+      redirectToUpgraded();
+      return;
+    }
+
     const docExists = documents.get(address);
 
-    // Document already in context — no loading flash, editor stays mounted
-    if (docExists) {
+    // Document already in context — no loading flash, editor stays mounted.
+    // A personal legacy page is the exception: it must first be checked for an
+    // upgraded copy (below) so nobody starts editing the superseded one.
+    if (docExists && !upgradedAddress) {
       const docOwner = docExists.owner ?? docExists.versions[0]?.event.pubkey;
       const isVisited = !!keys.viewKey && docOwner !== user?.pubkey;
       if (isVisited) {
@@ -154,7 +181,7 @@ export default function DocPage({
         // owner's roster, then every authorized author's newest version. With no
         // roster this degrades to the legacy single-author path.
         if (keys.viewKey) {
-          const resolved = await resolveSharedDocument(owner, dTag, keys.viewKey, relays);
+          const resolved = await resolveSharedDocument(owner, dTag, keys.viewKey, relays, kind);
           if (cancelled) return;
 
           if (resolved.roster) {
@@ -190,6 +217,27 @@ export default function DocPage({
           console.error("Document not found on relays:", address);
           if (!cancelled) setNotFound(true);
           return;
+        }
+
+        if (upgradedAddress) {
+          const richNaddr = nip19.naddrEncode({
+            kind: KIND_RICH_DOCUMENT,
+            pubkey: owner,
+            identifier: dTag,
+          });
+          const upgraded = await fetchDocumentByNaddr(relays, richNaddr, () => {});
+          if (cancelled) return;
+          if (upgraded) {
+            await addDocument(upgraded);
+            if (cancelled) return;
+            redirectToUpgraded();
+            return;
+          }
+          // Not upgraded yet: a cached legacy page opens as it is.
+          if (docExists) {
+            setSelectedDocumentId(address);
+            return;
+          }
         }
 
         const latestEvent = await fetchDocumentByNaddr(relays, naddr, () => {});

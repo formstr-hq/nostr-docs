@@ -9,20 +9,29 @@ import React, {
 import { useUser } from "./UserContext";
 import { useRelays } from "./RelayContext";
 import { signerManager } from "../signer";
-import { fetchAllDocMetadata, saveDocMetadata, saveRoster, metadataEqual, type DocMetadata } from "../nostr/docMetadata";
+import { fetchAllDocMetadata, saveDocMetadata, saveRoster, saveSharedLayout, metadataEqual, type DocMetadata } from "../nostr/docMetadata";
 import { loadAllLocalEvents } from "../lib/localStore";
 import { parseRootAddress } from "../nostr/sharedDoc";
+import { normalizePageLayout, type PageLayout } from "../lib/docLayout";
 
 interface DocMetadataContextValue {
   docTags: Map<string, string[]>;
   docTitles: Map<string, string>;
   docSharedAs: Map<string, string>;
+  docLayouts: Map<string, PageLayout>;
   allTags: string[];
   selectedTag: string | null;
   setSelectedTag: (tag: string | null) => void;
   setDocTags: (address: string, tags: string[]) => Promise<void>;
   setDocTitle: (address: string, title: string) => Promise<void>;
+  setDocLayout: (address: string, layout: PageLayout) => Promise<void>;
   setDocSharedAs: (address: string, sharedAs: string) => Promise<void>;
+  /** Re-home a document's metadata when its address changes (legacy upgrade). */
+  moveDocMetadata: (
+    from: string,
+    to: string,
+    overrides?: Partial<DocMetadata>,
+  ) => Promise<void>;
   loading: boolean;
 }
 
@@ -40,6 +49,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
   const [docTagsState, setDocTagsState] = useState<Map<string, string[]>>(new Map());
   const [docTitles, setDocTitlesState] = useState<Map<string, string>>(new Map());
   const [docSharedAs, setDocSharedAsState] = useState<Map<string, string>>(new Map());
+  const [docLayouts, setDocLayoutsState] = useState<Map<string, PageLayout>>(new Map());
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   // viewKey per document address, from the local store. Lets us decrypt the
@@ -52,6 +62,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
       setDocTagsState(new Map());
       setDocTitlesState(new Map());
       setDocSharedAsState(new Map());
+      setDocLayoutsState(new Map());
       viewKeysRef.current = new Map();
       return;
     }
@@ -81,6 +92,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
         const tagsMap = new Map<string, string[]>();
         const titlesMap = new Map<string, string>();
         const sharedAsMap = new Map<string, string>();
+        const layoutsMap = new Map<string, PageLayout>();
         for (const [address, meta] of metadata) {
           if (meta.tags && meta.tags.length > 0) {
             tagsMap.set(address, meta.tags);
@@ -110,6 +122,21 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
               }
             }
           }
+          if (meta.layout) {
+            const layout = normalizePageLayout(meta.layout);
+            layoutsMap.set(address, layout);
+            const parts = address.split(":");
+            if (parts.length >= 3) {
+              layoutsMap.set(parts.slice(2).join(":"), layout);
+            }
+            if (meta.sharedAs) {
+              layoutsMap.set(meta.sharedAs, layout);
+              const sharedParts = meta.sharedAs.split(":");
+              if (sharedParts.length >= 3) {
+                layoutsMap.set(sharedParts.slice(2).join(":"), layout);
+              }
+            }
+          }
           if (meta.sharedAs) {
             sharedAsMap.set(address, meta.sharedAs);
             const parts = address.split(":");
@@ -121,6 +148,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
         setDocTagsState(tagsMap);
         setDocTitlesState(titlesMap);
         setDocSharedAsState(sharedAsMap);
+        setDocLayoutsState(layoutsMap);
       } catch (err) {
         console.error("Failed to fetch doc metadata:", err);
       } finally {
@@ -155,7 +183,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
           v: 2,
           tags: cleanTags,
           members: existing.members,
-        }, relays);
+        }, relays, parsed.kind);
       } else {
         await saveDocMetadata(address, newMeta, relays);
       }
@@ -193,7 +221,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
           v: 2,
           title: title || undefined,
           members: existing.members,
-        }, relays);
+        }, relays, parsed.kind);
       } else {
         await saveDocMetadata(address, newMeta, relays);
       }
@@ -207,6 +235,40 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
       const next = new Map(prev);
       if (!title) next.delete(address);
       else next.set(address, title);
+      return next;
+    });
+  };
+
+  const setDocLayout = async (address: string, layout: PageLayout) => {
+    const existing = metadataMap.get(address) ?? { tags: [] };
+    const newMeta: DocMetadata = { ...existing, layout };
+    if (!metadataEqual(existing, newMeta)) {
+      const viewKey = existing.viewKey ?? viewKeysRef.current.get(address);
+      const parsed = parseRootAddress(address);
+      const isOwner = !!user?.pubkey && !!parsed && user.pubkey === parsed.owner;
+      if (viewKey && parsed && isOwner) {
+        await saveSharedLayout(parsed.owner, parsed.d, viewKey, layout, relays, parsed.kind);
+      } else {
+        await saveDocMetadata(address, newMeta, relays);
+      }
+    }
+    setMetadataMap((prev) => {
+      const next = new Map(prev);
+      next.set(address, newMeta);
+      return next;
+    });
+    setDocLayoutsState((prev) => {
+      const next = new Map(prev);
+      next.set(address, layout);
+      const parts = address.split(":");
+      if (parts.length >= 3) next.set(parts.slice(2).join(":"), layout);
+      if (existing.sharedAs) {
+        next.set(existing.sharedAs, layout);
+        const sharedParts = existing.sharedAs.split(":");
+        if (sharedParts.length >= 3) {
+          next.set(sharedParts.slice(2).join(":"), layout);
+        }
+      }
       return next;
     });
   };
@@ -231,18 +293,49 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   };
 
+  const moveDocMetadata = async (
+    from: string,
+    to: string,
+    overrides?: Partial<DocMetadata>,
+  ) => {
+    const existing = metadataMap.get(from);
+    if (!existing && !overrides) return;
+    // One write with every field: calling the per-field setters back to back
+    // would each start from stale state and drop the others' changes.
+    const meta: DocMetadata = { ...(existing ?? { tags: [] }), ...overrides };
+    await saveDocMetadata(to, meta, relays);
+    const copy = <T,>(map: Map<string, T>, value: T | undefined) => {
+      const next = new Map(map);
+      if (value === undefined) next.delete(to);
+      else next.set(to, value);
+      return next;
+    };
+    setMetadataMap((prev) => copy(prev, meta));
+    setDocTagsState((prev) =>
+      copy(prev, meta.tags.length > 0 ? meta.tags : undefined),
+    );
+    setDocTitlesState((prev) => copy(prev, meta.title));
+    setDocLayoutsState((prev) =>
+      copy(prev, meta.layout ? normalizePageLayout(meta.layout) : undefined),
+    );
+    setDocSharedAsState((prev) => copy(prev, meta.sharedAs));
+  };
+
   return (
     <DocMetadataContext.Provider
       value={{
         docTags: docTagsState,
         docTitles,
         docSharedAs,
+        docLayouts,
         allTags,
         selectedTag,
         setSelectedTag,
         setDocTags,
         setDocTitle,
+        setDocLayout,
         setDocSharedAs,
+        moveDocMetadata,
         loading,
       }}
     >

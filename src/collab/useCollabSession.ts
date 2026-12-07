@@ -21,7 +21,7 @@ async function loadWritePolicy(
 ): Promise<WritePolicy> {
   const target = parseRootAddress(docAddress);
   if (!target) return { open: false, authors: new Set() };
-  const roster = await fetchRoster(target.owner, target.d, viewKey, relays);
+  const roster = await fetchRoster(target.owner, target.d, viewKey, relays, target.kind);
   if (roster?.mode === "open") return { open: true, authors: new Set() };
   return { open: false, authors: new Set(authorSet(target.owner, roster)) };
 }
@@ -32,6 +32,11 @@ async function loadWritePolicy(
 // duplicated document. The Markdown snapshot is the durable baseline; Yjs is an
 // ephemeral, live-session layer.)
 const READY_GRACE_MS = 1_500;
+
+// The editor is read-only until the session is ready, so a session that can't
+// start (failed import, stuck IndexedDB, …) gives up and lets the page be
+// edited without live collaboration rather than staying locked.
+const SETUP_TIMEOUT_MS = 15_000;
 
 export interface CollabSession {
   ydoc: YType.Doc;
@@ -49,6 +54,13 @@ interface InternalSession {
   CollaborationCaretExt: typeof CollaborationCaretType;
 }
 
+export interface CollabSessionState {
+  /** The session, once started (null while starting, failed or disabled). */
+  session: CollabSession | null;
+  /** The session could not start; the page is edited without live collab. */
+  failed: boolean;
+}
+
 /**
  * Sets up (and tears down) a Yjs + Nostr live-collaboration session for a shared
  * document. Returns null with zero overhead when there's no viewKey. The
@@ -63,9 +75,10 @@ export function useCollabSession(
   viewKey: string | undefined,
   relays: string[],
   editKey?: string,
-): CollabSession | null {
+): CollabSessionState {
   const [session, setSession] = useState<InternalSession | null>(null);
   const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
   const enabled = !!docAddress && !!viewKey;
 
   useEffect(() => {
@@ -74,11 +87,32 @@ export function useCollabSession(
     let cancelled = false;
     setSession(null);
     setReady(false);
+    setFailed(false);
 
     let ydoc: YType.Doc | null = null;
     let idb: IndexeddbPersistenceType | null = null;
     let provider: NostrYjsProviderType | null = null;
     let readyTimer: ReturnType<typeof setTimeout> | null = null;
+    const teardown = () => {
+      cancelled = true;
+      if (readyTimer) clearTimeout(readyTimer);
+      provider?.destroy();
+      idb?.destroy();
+      ydoc?.destroy();
+      provider = null;
+      idb = null;
+      ydoc = null;
+    };
+    const fail = () => {
+      if (cancelled) return;
+      teardown();
+      setSession(null);
+      setFailed(true);
+    };
+    const setupTimer = setTimeout(() => {
+      console.error("Collaboration session did not start in time; editing without live collaboration.");
+      fail();
+    }, SETUP_TIMEOUT_MS);
 
     (async () => {
       const [
@@ -127,32 +161,38 @@ export function useCollabSession(
       // state can arrive before we seed from the Markdown snapshot.
       const hasLocalHistory = ydoc!.getXmlFragment("default").length > 0;
       if (hasLocalHistory) {
+        clearTimeout(setupTimer);
         setReady(true);
       } else {
         readyTimer = setTimeout(() => {
-          if (!cancelled) setReady(true);
+          if (cancelled) return;
+          clearTimeout(setupTimer);
+          setReady(true);
         }, READY_GRACE_MS);
       }
     })().catch((err) => {
       console.error("Failed to start collaboration session:", err);
+      clearTimeout(setupTimer);
+      fail();
     });
 
     return () => {
-      cancelled = true;
-      if (readyTimer) clearTimeout(readyTimer);
-      provider?.destroy();
-      idb?.destroy();
-      ydoc?.destroy();
+      clearTimeout(setupTimer);
+      teardown();
     };
   }, [enabled, docAddress, viewKey, relays, editKey]);
 
-  if (!enabled || !session) return null;
+  if (!enabled) return { session: null, failed: false };
+  if (failed || !session) return { session: null, failed };
   return {
-    ydoc: session.ydoc,
-    provider: session.provider,
-    awareness: session.provider.awareness,
-    ready,
-    CollaborationExt: session.CollaborationExt,
-    CollaborationCaretExt: session.CollaborationCaretExt,
+    session: {
+      ydoc: session.ydoc,
+      provider: session.provider,
+      awareness: session.provider.awareness,
+      ready,
+      CollaborationExt: session.CollaborationExt,
+      CollaborationCaretExt: session.CollaborationCaretExt,
+    },
+    failed: false,
   };
 }

@@ -27,15 +27,16 @@ import { getDocumentTags } from "../AllPagesView";
 import { useNavigate, useBlocker } from "react-router-dom";
 import { finalizeEvent, generateSecretKey, getPublicKey, getEventHash, nip19, type Event } from "nostr-tools";
 import { bytesToHex, hexToBytes } from "nostr-tools/utils";
-import { useEditor, type Editor } from "@tiptap/react";
+import { useEditor, useEditorState, type Editor } from "@tiptap/react";
 import {
   DOMParser as ProseMirrorDOMParser,
   type Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
 import { closeHistory } from "@tiptap/pm/history";
 import StarterKit from "@tiptap/starter-kit";
-import { TextStyle } from "@tiptap/extension-text-style";
+import { TextStyle, FontSize, LineHeight } from "@tiptap/extension-text-style";
 import { FontFamily } from "@tiptap/extension-font-family";
+import TextAlign from "@tiptap/extension-text-align";
 import { Markdown } from "tiptap-markdown";
 import Link from "@tiptap/extension-link";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -44,12 +45,41 @@ import { Table } from "@tiptap/extension-table";
 import { TableRow } from "@tiptap/extension-table-row";
 import { TableHeader } from "@tiptap/extension-table-header";
 import { TableCell } from "@tiptap/extension-table-cell";
+import { Columns, Column } from "./extensions/Columns";
+import { MarkdownColor } from "./extensions/MarkdownColor";
+import { OoxmlBlock } from "./extensions/OoxmlBlock";
+import { OoxmlImage } from "./extensions/OoxmlImage";
+import { Page, unwrapPages, wrapInPages } from "./extensions/Page";
 import { EncryptedFileNode } from "./extensions/EncryptedFileNode";
 import { CommentHighlight } from "./extensions/CommentHighlight";
 import { FormNode } from "./extensions/FormNode";
 import { SlashCommand } from "./extensions/SlashCommand";
 import { Indent } from "./extensions/Indent";
 import { TableHandles } from "./extensions/TableHandles";
+import { AlignableParagraph, AlignableHeading } from "./extensions/AlignableBlocks";
+import { PageBreak } from "./extensions/PageBreak";
+import {
+  PageHeaderFooter,
+  bandsFromEditorDoc,
+  pageCountOf,
+  pageSectionStarts,
+} from "./extensions/PageHeaderFooter";
+import {
+  pageSections,
+  sectionLayout,
+  setupDiff,
+  type SectionSetup,
+} from "../../lib/sections";
+import { HeaderFooterEditingProvider } from "./HeaderFooterBand";
+import { bandSchemaExtensions } from "./headerFooter";
+import {
+  bandDocFromSlots,
+  emptyBandDoc,
+  resolveBand,
+  type BandKind,
+  type BandVariant,
+  type SectionBands,
+} from "../../lib/headerFooterDoc";
 import {
   GhostTextSuggestion,
   setGhostSuggestion,
@@ -66,6 +96,7 @@ import type { SlashCommandItem } from "./extensions/SlashCommand";
 import type { SlashCommandMenuHandle } from "./SlashCommandMenu";
 import CreateFormDialog from "../CreateFormDialog";
 import MyFormsPickerDialog from "../MyFormsPickerDialog";
+import { PageLinkDialog } from "../PageLinkDialog";
 import type { FormsSigner } from "@formstr/sdk";
 import { createPortal } from "react-dom";
 
@@ -90,11 +121,13 @@ import { cacheLocalEvents } from "../../dataLayer";
 
 import { EditorToolbar } from "./EditorToolbar";
 import { DocEditorSurface } from "./DocEditorSurface";
+import { PageSetupDialog } from "./PageSetupDialog";
 import { PresenceAvatars } from "./PresenceAvatars";
 import { createCollaborationCaretRenderers } from "./extensions/collaborationCaret";
 import { useCollabSession } from "../../collab/useCollabSession";
 import { useTrustedCollaborators } from "../../collab/useTrustedCollaborators";
 import { deleteEvent } from "../../nostr/deleteRequest";
+import { fetchDocumentByNaddr } from "../../nostr/fetchFile";
 import ConfirmModal from "../common/ConfirmModal";
 import ShareModal from "../ShareModal";
 import PublishArticleDialog from "../PublishArticleDialog";
@@ -103,10 +136,15 @@ import { encryptContent } from "../../utils/encryption";
 import { encryptFile } from "../../utils/fileEncryption";
 import { uploadToBlossom } from "../../blossom/client";
 import { useBlossomServers } from "../../contexts/BlossomContext";
-import { KIND_FILE } from "../../nostr/kinds";
+import {
+  KIND_FILE,
+  KIND_RICH_DOCUMENT,
+  upgradedDocumentAddress,
+} from "../../nostr/kinds";
 import { getLatestVersion } from "../../utils/helpers";
 import { enableGroupSharing, updateRosterMembers, upsertMember, removeMember } from "../../nostr/shareV2";
 import { fetchRoster, parseRootAddress, collabRoom, type DocMember, type DocMode } from "../../nostr/sharedDoc";
+import { fetchSharedLayout } from "../../nostr/docMetadata";
 import { fetchProfile } from "../../nostr/fetchProfile";
 import { encodeNKeys } from "../../utils/nkeys";
 import {
@@ -116,6 +154,31 @@ import {
   exportAsPdf,
   exportAsDocx,
 } from "../../utils/exportDocument";
+import {
+  parseDocumentContent,
+  serializeRichDocument,
+  type BodyManifest,
+  type OoxmlSource,
+} from "../../lib/documentFormat";
+import {
+  prepareRichDocumentForStorage,
+  resolveRichDocument,
+} from "../../lib/bodyChunking";
+import {
+  resolveOoxmlPackageBase64,
+  richDocumentToDocxBlob,
+} from "../../lib/docxToDocument";
+import { heuristicTitle } from "../../lib/docSearch";
+import {
+  DEFAULT_PAGE_LAYOUT,
+  layoutEquals,
+  type PageLayout,
+} from "../../lib/docLayout";
+import {
+  loadPageViewMode,
+  savePageViewMode,
+  type PageViewMode,
+} from "../../lib/pageViewMode";
 
 // Delay after the last edit before auto-save fires (ms)
 const AUTO_SAVE_DELAY_MS = 30_000;
@@ -161,7 +224,46 @@ function parseMarkdownDocument(editor: Editor, markdown: string): ProseMirrorNod
   // Parse in an inert document: assigning innerHTML on an element of the live
   // document would load resources and fire handlers like <img onerror>.
   const body = new DOMParser().parseFromString(html, "text/html").body;
-  return ProseMirrorDOMParser.fromSchema(editor.schema).parse(body);
+  const parsed = ProseMirrorDOMParser.fromSchema(editor.schema).parse(body);
+  // Markdown has no headers/footers; keep the band nodes the editor holds.
+  const headers: ProseMirrorNode[] = [];
+  const footers: ProseMirrorNode[] = [];
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === "pageHeader") headers.push(node);
+    else if (node.type.name === "pageFooter") footers.push(node);
+    return node.type.name === "page";
+  });
+  if (headers.length === 0 && footers.length === 0) return parsed;
+  const blocks: ProseMirrorNode[] = [];
+  parsed.content.forEach((node) => blocks.push(node));
+  return editor.schema.nodes.doc.create(null, [...headers, ...blocks, ...footers]);
+}
+
+/** A legacy page's rich-kind copy already exists, so it must not be rewritten. */
+class LegacyUpgradeConflictError extends Error {
+  constructor() {
+    super(
+      "This page was already upgraded on another device. Copy your changes, then reload to open the latest version.",
+    );
+    this.name = "LegacyUpgradeConflictError";
+  }
+}
+
+/** Insert a Markdown-native internal link: [title](page:<kind:pubkey:d>). */
+function insertPageLinkMark(
+  target: Editor,
+  address: string,
+  title: string,
+): void {
+  target
+    .chain()
+    .focus()
+    .insertContent({
+      type: "text",
+      text: title,
+      marks: [{ type: "link", attrs: { href: `page:${address}` } }],
+    })
+    .run();
 }
 
 function TagRow({ address }: { address: string }) {
@@ -260,17 +362,38 @@ export function DocumentEditorController({
     setSelectedDocumentId,
     removeDocument,
     addDocument,
+    addImportedDocument,
     localOnlyAddresses,
     markLocalOnly,
     unmarkVisited,
   } = useDocumentContext();
   const { addSharedDoc, getKeys } = useSharedPages();
-  const { setDocSharedAs, docSharedAs, docTags } = useDocMetadata();
+  const {
+    setDocSharedAs,
+    docSharedAs,
+    docTags,
+    docLayouts,
+    docTitles,
+    setDocLayout,
+    moveDocMetadata,
+  } = useDocMetadata();
 
   const navigate = useNavigate();
   const { relays } = useRelays();
 
   const isDraft = selectedDocumentId === null;
+  // New drafts are rich documents. Legacy KIND_FILE pages load as Markdown;
+  // personal ones are upgraded to the rich kind on their next save (see
+  // upgradeLegacyDocument), shared ones stay Markdown.
+  const selectedKind = selectedDocumentId
+    ? Number(selectedDocumentId.split(":")[0])
+    : null;
+  const documentKind =
+    selectedKind === KIND_FILE || selectedKind === KIND_RICH_DOCUMENT
+      ? selectedKind
+      : KIND_RICH_DOCUMENT;
+  const isRichDocument = documentKind === KIND_RICH_DOCUMENT;
+
   const isMobile = useMediaQuery("(max-width:900px)");
   const theme = useTheme();
 
@@ -304,7 +427,7 @@ export function DocumentEditorController({
     if (!target) return;
     let cancelled = false;
     (async () => {
-      const roster = await fetchRoster(target.owner, target.d, viewKey, relays).catch(() => null);
+      const roster = await fetchRoster(target.owner, target.d, viewKey, relays, target.kind).catch(() => null);
       if (cancelled || !roster) return;
       setGroupCanWrite(
         roster.mode === "open" ||
@@ -320,6 +443,10 @@ export function DocumentEditorController({
   // Only shared documents (a viewKey or a legacy backup link) can be view-only;
   // drafts and personal docs must keep their editing UI (the original rule).
   const isViewOnly = (!!viewKey && !canWrite) || !!sharedAsAddress;
+  // Layout is owner-controlled for v2 group docs (like the roster/title). A
+  // non-owner editor can still edit content, but must not silently keep a
+  // different page setup. Legacy edit-key shares keep their old local behavior.
+  const canEditLayout = !isViewOnly && (!viewKey || isOwner || !!editKey);
   const commentsEnabled = !!viewKey && !!selectedDocumentId;
 
   // Realtime collaboration (Yjs over Nostr) for writers on a shared document.
@@ -328,13 +455,23 @@ export function DocumentEditorController({
   // docs never touch this and keep the plain markdown path.
   const isCollabDoc =
     canWrite && !!viewKey && !!selectedDocumentId && !isDraft && !!activeVersion;
-  const collab = useCollabSession(
+  const { session: collab, failed: collabFailed } = useCollabSession(
     isCollabDoc ? selectedDocumentId : null,
     isCollabDoc ? viewKey : undefined,
     relays,
     isCollabDoc ? editKey : undefined,
   );
   const isCollabReady = isCollabDoc && !!collab?.ready;
+  // While the live session starts, the editor is read-only: it is re-created
+  // bound to the shared doc once the session is ready, and anything typed into
+  // the pre-session editor could not be merged into it. If the session can't
+  // start, the page is edited without live collaboration.
+  const isCollabConnecting = isCollabDoc && !isCollabReady && !collabFailed;
+  const isCollabConnectingRef = useRef(isCollabConnecting);
+  isCollabConnectingRef.current = isCollabConnecting;
+  // Where the user clicked while the editor was locked, to put the caret there
+  // once it unlocks.
+  const connectingClickRef = useRef<{ x: number; y: number } | null>(null);
   const { collaborators, collaboratorsRef } = useTrustedCollaborators(
     collab?.awareness,
     isCollabDoc ? selectedDocumentId : null,
@@ -351,12 +488,6 @@ export function DocumentEditorController({
   const isVisitedPage =
     !!user && !isOwner && !!viewKey && !!selectedDocumentId && !alreadyShared && !canWrite;
 
-  const versions =
-    history?.versions.map((v) => ({
-      id: v.event.id,
-      created_at: v.event.created_at,
-    })) ?? [];
-
   const initialContent = activeVersion?.decryptedContent ?? "";
 
   // A draft typed before login (or before a reload) is restored from the session
@@ -367,9 +498,48 @@ export function DocumentEditorController({
     // Re-read only when entering or leaving the draft state.
     [isDraft],
   );
-  const draftSeed = restoredDraft?.markdown ?? "";
+  const draftContent = restoredDraft?.content ?? "";
+  const draftLayout = restoredDraft?.layout ?? DEFAULT_PAGE_LAYOUT;
+  const legacyLayout = activeVersion?.legacyLayout;
+  const savedLayout =
+    (selectedDocumentId ? docLayouts.get(selectedDocumentId) : undefined) ??
+    legacyLayout;
+  const initialRawContent = draftContent || initialContent;
+  const initialParsed = parseDocumentContent(initialRawContent);
+  const initialMarkdown =
+    initialParsed.kind === "markdown" ? initialParsed.markdown : "";
+  // TipTap accepts either a Markdown string (legacy) or a ProseMirror JSON doc.
+  const initialEditorContent =
+    initialParsed.kind === "rich"
+      ? (savedLayout ?? draftLayout).canvasType === "page"
+        ? wrapInPages(
+            initialParsed.doc ?? {
+              type: "doc",
+              content: [{ type: "paragraph" }],
+            },
+          )
+        : initialParsed.doc ?? {
+            type: "doc",
+            content: [{ type: "paragraph" }],
+          }
+      : initialParsed.markdown;
 
-  const [md, setMd] = useState(draftSeed || initialContent);
+  const [md, setMd] = useState(initialMarkdown);
+  const [layout, setLayout] = useState<PageLayout>(
+    savedLayout ?? draftLayout,
+  );
+  // Layout changes are rare but must still mark the page dirty and trigger a
+  // save (the Markdown body alone is unchanged when only page setup changes).
+  const [pageSetupOpen, setPageSetupOpen] = useState(false);
+  const [pageViewMode, setPageViewMode] = useState<PageViewMode>(loadPageViewMode);
+  const togglePageViewMode = () => {
+    setPageViewMode((current) => {
+      const next: PageViewMode =
+        current === "fixed" ? "responsive" : "fixed";
+      savePageViewMode(next);
+      return next;
+    });
+  };
   const [mode, setMode] = useState<EditorMode>(
     isViewOnly || !isDraft ? "preview" : "edit",
   );
@@ -450,14 +620,39 @@ export function DocumentEditorController({
     };
   }, []);
 
+  const handleApplyLayout = (next: PageLayout) => {
+    setPageSetupOpen(false);
+    if (layoutEquals(next, layout)) return;
+    setLayout(next);
+  };
+
+  /* ── Running header/footer ───────────────────────────────
+     They are document content (pageHeader/pageFooter nodes). A layout may
+     still carry them (template, DOCX import, older layouts): it is shown
+     until the first save moves them into the document. */
+  const [activeSlotKey, setActiveSlotKey] = useState<string | null>(null);
+  const [slotEditor, setSlotEditor] = useState<Editor | null>(null);
+
+  const accentColor =
+    layout.ruleColor ?? layout.styles?.h2?.color ?? "#2563EB";
+  const handleAccentColorChange = (color: string) => {
+    handleApplyLayout({
+      ...layout,
+      ruleColor: color,
+      styles: {
+        ...layout.styles,
+        h2: { ...layout.styles?.h2, color },
+        h3: { ...layout.styles?.h3, color },
+      },
+    });
+  };
+
   const [wordCount, setWordCount] = useState(0);
   const [charCount, setCharCount] = useState(0);
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Address captured at delete-click time so the modal always deletes the right doc,
   // even if selectedDocumentId in context changes before the user confirms.
   const pendingDeleteAddressRef = useRef<string | null>(null);
-  const [pendingVersionId, setPendingVersionId] = useState<string | null>(null);
-  const [historyConfirmOpen, setHistoryConfirmOpen] = useState(false);
   const [toast, setToast] = useState<{
     open: boolean;
     message: string;
@@ -479,9 +674,10 @@ export function DocumentEditorController({
     if (parsed.length < 3) return;
     const owner = parsed[1];
     const d = parsed.slice(2).join(":");
+    const kind = Number(parsed[0]);
     let cancelled = false;
     (async () => {
-      const roster = await fetchRoster(owner, d, viewKey, relays).catch(() => null);
+      const roster = await fetchRoster(owner, d, viewKey, relays, kind).catch(() => null);
       if (!cancelled) {
         setShareMembers(roster?.members ?? []);
         setShareMode(roster?.mode);
@@ -545,7 +741,7 @@ export function DocumentEditorController({
     const hex = decodeEditorInput(input);
     if (!hex) throw new Error("Enter a valid npub or 64-character hex pubkey.");
     const next = upsertMember(shareMembers, hex, "editor");
-    await updateRosterMembers(target.owner, target.d, viewKey, next, relays, "restricted");
+    await updateRosterMembers(target.owner, target.d, viewKey, next, relays, "restricted", target.kind);
     setShareMembers(next);
     setShareMode("restricted");
     setToast({ open: true, message: "Editor added.", severity: "success" });
@@ -555,7 +751,7 @@ export function DocumentEditorController({
     const target = parseShareTarget();
     if (!target || !viewKey) throw new Error("This page isn't shared yet.");
     const next = removeMember(shareMembers, pubkey);
-    await updateRosterMembers(target.owner, target.d, viewKey, next, relays);
+    await updateRosterMembers(target.owner, target.d, viewKey, next, relays, undefined, target.kind);
     setShareMembers(next);
     setToast({ open: true, message: "Editor removed.", severity: "success" });
   };
@@ -603,6 +799,7 @@ export function DocumentEditorController({
   };
   const [formDialogOpen, setFormDialogOpen] = useState(false);
   const [formsPickerOpen, setFormsPickerOpen] = useState(false);
+  const [pageLinkOpen, setPageLinkOpen] = useState(false);
 
   // Slash command menu state
   const slashMenuRef = useRef<SlashCommandMenuHandle | null>(null);
@@ -619,11 +816,47 @@ export function DocumentEditorController({
   const [uploadQueue, setUploadQueue] = useState<{ id: string; filename: string }[]>([]);
   const uploading = uploadQueue.length > 0;
 
-  const lastSavedMdRef = useRef<string>(activeVersion?.decryptedContent ?? "");
-  // Always-current markdown — avoids stale closures in effects/save
-  const mdRef = useRef<string>(draftSeed || initialContent);
+  const lastSavedMdRef = useRef<string>(initialMarkdown);
+  // Canonical stored payload for the last save/load. For rich docs this is the
+  // JSON envelope; for legacy docs it is the Markdown body.
+  const lastSavedContentRef = useRef<string>(initialRawContent);
+  // Original imported DOCX package, retained so rich edits can be written back
+  // into the OOXML package on export.
+  const sourcePackageRef = useRef<OoxmlSource | undefined>(
+    initialParsed.kind === "rich" &&
+      (initialParsed.package || initialParsed.packageRef)
+      ? {
+          ...(initialParsed.package ? { package: initialParsed.package } : {}),
+          ...(initialParsed.packageRef
+            ? { packageRef: initialParsed.packageRef }
+            : {}),
+        }
+      : undefined,
+  );
+  const bodyManifestRef = useRef<BodyManifest | undefined>(
+    initialParsed.kind === "rich" ? initialParsed.bodyManifest : undefined,
+  );
+  const blossomKeyRef = useRef<string | undefined>(
+    initialParsed.kind === "rich" ? initialParsed.blossomKey : undefined,
+  );
+  const lastSavedDocRef = useRef<string>(
+    initialParsed.kind === "rich" && initialParsed.doc
+      ? JSON.stringify(initialParsed.doc)
+      : "",
+  );
+  const [hydratingBody, setHydratingBody] = useState(
+    initialParsed.kind === "rich" && !!initialParsed.bodyManifest,
+  );
+  // Always-current markdown projection — avoids stale closures in effects/save
+  const mdRef = useRef<string>(initialMarkdown);
+  const editorRef = useRef<Editor | null>(null);
+  // Always-current layout / dirty flag for save paths and the nav blocker.
+  const lastSavedLayoutRef = useRef<PageLayout>(
+    savedLayout ?? draftLayout,
+  );
   // Always-current mode — used in onUpdate to guard against split-mode clobber
   const modeRef = useRef<EditorMode>(mode);
+  const previousModeRef = useRef<EditorMode>(mode);
   // Accepting a review from split mode already replaces TipTap with the final
   // candidate. Skip the normal split→edit sync once so Undo stays atomic.
   const skipNextEditModeSyncRef = useRef(false);
@@ -644,21 +877,54 @@ export function DocumentEditorController({
   isCollabDocRef.current = isCollabDoc;
   collabRef.current = collab;
 
-  /* ── Persist the in-progress draft ───────────────────────── */
-  // A draft has no address until it is saved, so it lives only in component
-  // state. Stash it (debounced) so the account-subtree remount on login/logout
-  // doesn't discard it. Cleared as soon as the page is saved or emptied.
+  // Migrate a layout recovered from the short-lived in-content format into the
+  // document's encrypted metadata the first time it is opened.
   useEffect(() => {
-    if (!isDraft || !md.trim()) {
-      clearDraft();
+    if (!selectedDocumentId || !legacyLayout) return;
+    if (docLayouts.get(selectedDocumentId)) return;
+    void setDocLayout(selectedDocumentId, legacyLayout).catch(() => {});
+  }, [selectedDocumentId, legacyLayout, docLayouts, setDocLayout]);
+
+  // Apply layout loaded from the document's metadata (personal docs, or the
+  // owner's roster once DocMetadataContext has decrypted it). Never clobber an
+  // unsaved local layout change.
+  useEffect(() => {
+    const next = selectedDocumentId
+      ? docLayouts.get(selectedDocumentId)
+      : undefined;
+    if (!next) return;
+    if (!layoutEquals(layout, lastSavedLayoutRef.current)) return;
+    if (layoutEquals(next, layout)) {
+      lastSavedLayoutRef.current = next;
       return;
     }
-    const timer = setTimeout(
-      () => saveDraft({ markdown: md, localOnly: draftLocalOnly }),
-      300,
-    );
-    return () => clearTimeout(timer);
-  }, [isDraft, md, draftLocalOnly]);
+    lastSavedLayoutRef.current = next;
+    setLayout(next);
+  }, [selectedDocumentId, docLayouts, layout]);
+
+  // A viewer of a shared document may not own the roster metadata, so fetch it
+  // explicitly to pick up the owner's layout.
+  useEffect(() => {
+    if (!selectedDocumentId || !viewKey) return;
+    // A locally-known metadata layout (owner metadata or a previous local
+    // choice) wins over the roster; only viewers without metadata need this.
+    if (docLayouts.get(selectedDocumentId)) return;
+    const target = parseRootAddress(selectedDocumentId);
+    if (!target) return;
+    let cancelled = false;
+    fetchSharedLayout(target.owner, target.d, viewKey, relays, target.kind)
+      .then((sharedLayout) => {
+        if (cancelled || !sharedLayout) return;
+        if (!layoutEquals(layout, lastSavedLayoutRef.current)) return;
+        if (layoutEquals(sharedLayout, layout)) return;
+        lastSavedLayoutRef.current = sharedLayout;
+        setLayout(sharedLayout);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDocumentId, viewKey, relays, layout, docLayouts]);
 
   // Always-current upload function — avoids stale closures in editorProps handlers
   const uploadFileRef = useRef<(file: File) => Promise<void>>(async () => { });
@@ -686,6 +952,81 @@ export function DocumentEditorController({
     textSuggest.prefs,
   ]);
 
+  /* ── Internal page links ───────────────────────────────── */
+  const handleOpenPageLink = useCallback(
+    (address: string) => {
+      const [kindStr, pubkey, ...rest] = address.split(":");
+      const identifier = rest.join(":");
+      if (!kindStr || !pubkey || !identifier) return;
+      const naddr = nip19.naddrEncode({
+        kind: Number(kindStr),
+        pubkey,
+        identifier,
+      });
+      const keys = getKeys(address);
+      let path = `/doc/${naddr}`;
+      if (keys[0]) {
+        const nkeys: Record<string, string> = { viewKey: keys[0] };
+        if (keys[1]) nkeys.editKey = keys[1];
+        path += `#${encodeNKeys(nkeys)}`;
+      }
+      navigate(path);
+    },
+    [getKeys, navigate],
+  );
+  const openPageLinkRef = useRef(handleOpenPageLink);
+  openPageLinkRef.current = handleOpenPageLink;
+
+  const createLinkedPage = async (
+    target: Editor,
+    title: string,
+    markdown: string,
+  ) => {
+    const address = await addImportedDocument(markdown, { publish: true });
+    insertPageLinkMark(target, address, title);
+    setToast({
+      open: true,
+      message: "Page created and linked. Save this page to keep the link.",
+      severity: "success",
+    });
+    return address;
+  };
+
+  const createJournalEntry = async (target: Editor) => {
+    const date = new Date().toLocaleDateString(undefined, {
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+    const title = `Journal — ${date}`;
+    const markdown = `# ${title}
+
+Date: ${date} · Mood: ____
+
+---
+
+## Today I'm grateful for
+- A person
+- A moment
+- Something small
+
+## What happened
+
+
+## What I learned
+
+
+## Tomorrow
+- One thing to look forward to
+- One thing to make easier
+
+---
+
+> A thought to keep:`;
+    await createLinkedPage(target, title, markdown);
+  };
+
   /* ── TipTap editor instance ────────────────────────────── */
   const editor = useEditor({
     extensions: [
@@ -693,8 +1034,13 @@ export function DocumentEditorController({
       // so for solo docs (and collab docs still connecting) it — and
       // CollaborationCaret — must be absent, not configured empty. StarterKit's
       // undo/redo is incompatible with Collaboration, so only the collab path
-      // disables it.
-      isCollabReady ? StarterKit.configure({ undoRedo: false }) : StarterKit,
+      // disables it. Paragraph/heading variants keep old aligned blocks intact
+      // when an existing document is re-saved.
+      StarterKit.configure({
+        ...(isCollabReady ? { undoRedo: false } : {}),
+        paragraph: false,
+        heading: false,
+      }),
       ...(isCollabReady && collab
         ? [
             collab.CollaborationExt.configure({ document: collab.ydoc }),
@@ -705,8 +1051,17 @@ export function DocumentEditorController({
             }),
           ]
         : []),
+      AlignableParagraph,
+      AlignableHeading,
       TextStyle,
       FontFamily,
+      // FontFamily/FontSize back the toolbar's selection pickers; document-wide
+      // typography lives in the kind-34579 layout metadata. Inline LineHeight
+      // is not exposed but stays registered so older documents round-trip.
+      FontSize,
+      LineHeight,
+      MarkdownColor,
+      TextAlign.configure({ types: ["heading", "paragraph"] }),
       // html: true so <encrypted-file> tags round-trip through markdown storage.
       // transformPastedText: plain-text clipboard content (no text/html, e.g.
       // copied from a markdown file, README, chat, or terminal) is parsed as
@@ -714,7 +1069,13 @@ export function DocumentEditorController({
       // of landing as literal syntax. Rich paste (text/html, e.g. copying from
       // a webpage or another doc) is unaffected — that already parses as HTML.
       Markdown.configure({ html: true, tightLists: true, transformPastedText: true }),
-      Link.configure({ openOnClick: false }),
+      Link.configure({
+        openOnClick: false,
+        // Allow our internal `page:` links without re-registering linkify's
+        // built-in protocols (which would emit "already initialized" warnings).
+        isAllowedUri: (url, { defaultValidate }) =>
+          url.startsWith("page:") || defaultValidate(url),
+      }),
       Placeholder.configure({
         placeholder: "Start writing your page here…",
       }),
@@ -723,7 +1084,17 @@ export function DocumentEditorController({
       TableRow,
       TableHeader,
       TableCell,
+      Columns,
+      Column,
+      OoxmlBlock,
+      OoxmlImage,
+      Page,
+      PageHeaderFooter,
+      // Band content (three-column rows, page fields, source info) lives in
+      // this document as children of the header/footer nodes.
+      ...bandSchemaExtensions,
       Indent,
+      PageBreak,
       GhostTextSuggestion,
       TableHandles,
       EncryptedFileNode,
@@ -804,6 +1175,39 @@ export function DocumentEditorController({
                 keywords: ["divider", "hr", "separator", "rule"],
                 command: ({ editor, range }) =>
                   editor.deleteRange(range).setHorizontalRule().run(),
+              },
+              {
+                id: "page-break",
+                label: "Page break",
+                description: "Start the next page here",
+                icon: "⤓",
+                keywords: ["page break", "break", "new page", "paginate"],
+                command: ({ editor, range }) =>
+                  editor.deleteRange(range).setPageBreak().run(),
+              },
+              {
+                id: "page-link",
+                label: "Link to another page",
+                description: "Link or create another page",
+                icon: "🔗",
+                keywords: ["page", "link", "internal", "wiki", "reference"],
+                command: ({ editor, range }) => {
+                  editor.deleteRange(range).run();
+                  setPageLinkOpen(true);
+                },
+              },
+              {
+                id: "journal-entry",
+                label: "Journal entry",
+                description: "Create today's journal page and link it",
+                icon: "📔",
+                keywords: ["journal", "diary", "today", "daily", "entry"],
+                command: ({ editor, range }) => {
+                  editor.deleteRange(range).run();
+                  if (editorRef.current) {
+                    void createJournalEntry(editorRef.current);
+                  }
+                },
               },
               {
                 id: "table",
@@ -889,6 +1293,27 @@ export function DocumentEditorController({
     ],
     editorProps: {
       attributes: { class: "tiptap" },
+      handleDOMEvents: {
+        mousedown(_view, event) {
+          if (isCollabConnectingRef.current) {
+            connectingClickRef.current = { x: event.clientX, y: event.clientY };
+          }
+          return false;
+        },
+      },
+      handleClick(_view, _pos, event) {
+        const target = event.target as HTMLElement | null;
+        const anchor = target?.closest?.(
+          'a[href^="page:"]',
+        ) as HTMLAnchorElement | null;
+        if (anchor && (event.metaKey || event.ctrlKey)) {
+          event.preventDefault();
+          const address = anchor.getAttribute("href")?.slice("page:".length);
+          if (address) openPageLinkRef.current(address);
+          return true;
+        }
+        return false;
+      },
       handlePaste(_view, event) {
         if (isViewOnlyRef.current) return false;
         const files = event.clipboardData?.files;
@@ -906,11 +1331,10 @@ export function DocumentEditorController({
     },
     // Collab docs get their content from the Yjs doc (via Collaboration), not
     // from the markdown snapshot.
-    content: isCollabReady ? undefined : draftSeed || initialContent,
-    // Editing is never blocked. While a collab session is still connecting the
-    // user edits the plain-markdown editor; those keystrokes live in mdRef and
-    // are carried into the shared doc by the seed effect when it becomes ready.
-    editable: mode !== "preview",
+    content: isCollabReady ? undefined : initialEditorContent,
+    // Read-only while a collab session is still connecting (see
+    // isCollabConnecting); the editor is re-created when it becomes ready.
+    editable: mode !== "preview" && !isCollabConnecting,
     onUpdate: ({ editor }) => {
       // Only trust TipTap as the source of truth in WYSIWYG mode. Spurious
       // onUpdate calls fire during mode transitions (EditorContent remount,
@@ -967,6 +1391,10 @@ export function DocumentEditorController({
     // recreate the editor exactly once, when the session flips to ready.
   }, [isCollabReady]);
 
+  useEffect(() => {
+    editorRef.current = editor;
+  }, [editor]);
+
   /* ── Sync word/char count on editor ready ──────────────── */
   useEffect(() => {
     if (editor) {
@@ -975,14 +1403,300 @@ export function DocumentEditorController({
     }
   }, [editor]);
 
+  /* ── Derive the Markdown projection for rich documents ── */
+  // Search, preview, proofreading and public articles still consume Markdown.
+  // That is an adapter view; the canonical body stays ProseMirror JSON.
+  const initialProjectionLoadedRef = useRef(false);
+  useEffect(() => {
+    if (!editor || initialProjectionLoadedRef.current) return;
+    initialProjectionLoadedRef.current = true;
+    const markdown = getEditorMarkdown(editor);
+    mdRef.current = markdown;
+    setMd(markdown);
+    if (!lastSavedMdRef.current) lastSavedMdRef.current = markdown;
+  }, [editor]);
+
+  useEffect(() => {
+    if (!activeVersion) return;
+    const parsed = parseDocumentContent(activeVersion.decryptedContent ?? "");
+    sourcePackageRef.current =
+      parsed.kind === "rich" && (parsed.package || parsed.packageRef)
+        ? {
+            ...(parsed.package ? { package: parsed.package } : {}),
+            ...(parsed.packageRef ? { packageRef: parsed.packageRef } : {}),
+          }
+        : undefined;
+    bodyManifestRef.current =
+      parsed.kind === "rich" ? parsed.bodyManifest : undefined;
+    blossomKeyRef.current =
+      parsed.kind === "rich" ? parsed.blossomKey : undefined;
+  }, [activeVersion?.event.id]);
+
+  /* ── Hydrate a chunked body from Blossom ───────────────── */
+  const initialBodyManifest =
+    initialParsed.kind === "rich" ? initialParsed.bodyManifest : undefined;
+  const initialBodyManifestKey = initialBodyManifest ? initialRawContent : "";
+  useEffect(() => {
+    if (!editor || !initialBodyManifestKey) return;
+    let cancelled = false;
+    setHydratingBody(true);
+    (async () => {
+      try {
+        const resolved = await resolveRichDocument(initialRawContent);
+        if (cancelled || resolved.kind !== "rich" || !resolved.doc) return;
+        editor.commands.setContent(
+          layout.canvasType === "page" ? wrapInPages(resolved.doc) : resolved.doc,
+          { emitUpdate: false },
+        );
+        const markdown = getEditorMarkdown(editor);
+        mdRef.current = markdown;
+        setMd(markdown);
+        lastSavedMdRef.current = markdown;
+        lastSavedContentRef.current = initialRawContent;
+        lastSavedDocRef.current = JSON.stringify(resolved.doc);
+        bodyManifestRef.current = resolved.bodyManifest;
+        blossomKeyRef.current = resolved.blossomKey;
+      } catch (err) {
+        console.error("Could not load page body:", err);
+      } finally {
+        if (!cancelled) setHydratingBody(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [editor, initialBodyManifestKey, initialRawContent]);
+
+  /* ── Header/footer: shown from the document, editable in place ─── */
+  // Values for title / author fields in headers and footers.
+  const bandFieldContext = {
+    title:
+      (selectedDocumentId ? docTitles.get(selectedDocumentId) : undefined) ||
+      heuristicTitle(md, 80) ||
+      "Untitled",
+    author: user?.name || "",
+  };
+  const editorBands =
+    useEditorState({
+      editor,
+      selector: ({ editor: e }) =>
+        e
+          ? {
+              sections: bandsFromEditorDoc(e.state.doc),
+              pageCount: pageCountOf(e.state.doc),
+              starts: pageSectionStarts(e.state.doc),
+            }
+          : null,
+    }) ?? { sections: [] as SectionBands, pageCount: 1, starts: [null] as unknown[] };
+  // The document's bands per section; a layout may still carry plain-text
+  // slots (template, older layouts) until the first save moves them in.
+  const sectionBands: SectionBands = editorBands.sections.map((bands) => ({
+    header: { ...bands.header },
+    footer: { ...bands.footer },
+  }));
+  const firstSection = (sectionBands[0] ??= { header: {}, footer: {} });
+  if (!("default" in firstSection.header) && layout.header) {
+    firstSection.header.default = bandDocFromSlots(layout.header);
+  }
+  if (!("default" in firstSection.footer) && layout.footer) {
+    firstSection.footer.default = bandDocFromSlots(layout.footer);
+  }
+  const sectionInfo = pageSections(editorBands.starts);
+  const sectionCount = sectionInfo.setups.length;
+
+  // Clicking back into the body ends header/footer editing.
+  useEffect(() => {
+    if (!editor) return;
+    const endSlotEditing = () => setActiveSlotKey(null);
+    editor.on("focus", endSlotEditing);
+    return () => {
+      editor.off("focus", endSlotEditing);
+    };
+  }, [editor]);
+
+  const headerFooterEditing = {
+    sections: sectionBands,
+    sectionCount,
+    pageCount: editorBands.pageCount,
+    fieldContext: bandFieldContext,
+    // Content, not layout: anyone who can edit the body can edit them.
+    // Markdown (legacy) pages have nowhere to store them.
+    editable: isRichDocument && !isViewOnly && mode === "edit" && !isCollabConnecting,
+    activeKey: activeSlotKey,
+    setActiveKey: setActiveSlotKey,
+    bodyEditor: editor,
+    setVariantEnabled: (variant: "first" | "even", enabled: boolean, section: number) => {
+      if (!editor) return;
+      // Like Word, the choice applies to the header and the footer together,
+      // in the section that owns each (the section itself unless linked).
+      let chain = editor.chain();
+      for (const band of ["header", "footer"] as const) {
+        const { set, owner } = resolveBand(sectionBands, band, section);
+        const present = variant in set;
+        if (enabled && !present) chain = chain.setBand(band, variant, emptyBandDoc(), owner);
+        if (!enabled && present) chain = chain.removeBand(band, variant, owner);
+      }
+      chain.run();
+    },
+    setLinked: (band: BandKind, section: number, linked: boolean) => {
+      if (!editor || section === 0) return;
+      let chain = editor.chain();
+      const own = editorBands.sections[section]?.[band] ?? {};
+      if (linked) {
+        // Back to the previous section's band: drop this section's own.
+        for (const variant of Object.keys(own) as BandVariant[]) {
+          chain = chain.removeBand(band, variant, section);
+        }
+      } else {
+        // Unlinked: start from a copy of what the section showed.
+        const { set } = resolveBand(sectionBands, band, section - 1);
+        const variants = Object.keys(set) as BandVariant[];
+        for (const variant of variants.length > 0 ? variants : (["default"] as BandVariant[])) {
+          chain = chain.setBand(band, variant, set[variant] ?? emptyBandDoc(), section);
+        }
+      }
+      chain.run();
+    },
+    removeBand: (band: BandKind, section: number) => {
+      if (!editor) return;
+      const { owner } = resolveBand(sectionBands, band, section);
+      let chain = editor.chain();
+      for (const variant of ["default", "first", "even"] as const) {
+        if (variant in (editorBands.sections[owner]?.[band] ?? {})) {
+          chain = chain.removeBand(band, variant, owner);
+        }
+      }
+      chain.run();
+      if (owner === 0 && layout[band]) {
+        const { [band]: _removed, ...rest } = layout;
+        setLayout(rest as PageLayout);
+      }
+      setActiveSlotKey(null);
+    },
+    setSlotEditor,
+  };
+  /* ── Page setup per section ─────────────────────────────── */
+  const [setupSection, setSetupSection] = useState(0);
+  /** Section of the page holding the cursor. */
+  const cursorSection = () => {
+    if (!editor) return 0;
+    const { $from } = editor.state.selection;
+    for (let depth = $from.depth; depth > 0; depth -= 1) {
+      if ($from.node(depth).type.name !== "page") continue;
+      const pageIndex = $from.index(depth - 1);
+      return sectionInfo.pages[pageIndex]?.sectionIndex ?? 0;
+    }
+    // Continuous canvas: count section breaks before the cursor.
+    let section = 0;
+    editor.state.doc.nodesBetween(0, $from.pos, (node) => {
+      if (node.type.name === "pageBreak" && node.attrs.section) section += 1;
+      return node.type.name === "doc";
+    });
+    return section;
+  };
+  const openPageSetup = () => {
+    setSetupSection(Math.min(cursorSection(), sectionCount - 1));
+    setPageSetupOpen(true);
+  };
+  /** Set the page-setup overrides of section `index` (≥ 1). */
+  const setSectionStart = (
+    tr: import("@tiptap/pm/state").Transaction,
+    index: number,
+    setup: SectionSetup,
+  ) => {
+    let seen = 0;
+    tr.doc.forEach((node, offset) => {
+      const starts =
+        (node.type.name === "page" && node.attrs.section && offset > 0) ||
+        (node.type.name === "pageBreak" && node.attrs.section);
+      if (!starts) return;
+      seen += 1;
+      if (seen === index) tr.setNodeMarkup(offset, undefined, { ...node.attrs, section: setup });
+    });
+  };
+  const handleApplyPageSetup = (next: PageLayout, scope: "document" | "section") => {
+    const setups = sectionInfo.setups;
+    // Fonts and styles are document-wide; geometry follows the scope.
+    const geometry = (value: PageLayout) => ({
+      pageSize: value.pageSize,
+      orientation: value.orientation,
+      margins: value.margins,
+    });
+    const tr = editor?.state.tr;
+    let base: PageLayout = { ...next, ...geometry(layout) };
+    if (scope === "document" || sectionCount === 1) {
+      base = next;
+      for (let index = 1; index < sectionCount; index += 1) {
+        if (tr) setSectionStart(tr, index, {});
+      }
+    } else if (setupSection === 0) {
+      base = next;
+      // Keep the following section as it was (it would inherit the change).
+      if (tr && sectionCount > 1) {
+        setSectionStart(tr, 1, setupDiff(next, sectionLayout(layout, setups, 1)));
+      }
+    } else if (tr) {
+      const before = sectionLayout(base, setups, setupSection - 1);
+      setSectionStart(tr, setupSection, setupDiff(before, next));
+      if (setupSection + 1 < sectionCount) {
+        setSectionStart(
+          tr,
+          setupSection + 1,
+          setupDiff(next, sectionLayout(layout, setups, setupSection + 1)),
+        );
+      }
+    }
+    if (editor && tr?.docChanged) editor.view.dispatch(tr);
+    handleApplyLayout(base);
+    setPageSetupOpen(false);
+  };
+
+  /** The editor the toolbar formats: the header/footer slot being edited, or the body. */
+  const formattingEditor = slotEditor ?? editor;
+
+  /* ── Keep page containers in sync with the canvas mode ─── */
+  useEffect(() => {
+    if (!editor) return;
+    const json = editor.getJSON();
+    const hasPages = (json.content ?? []).some((node) => node.type === "page");
+    if (layout.canvasType === "page" && !hasPages) {
+      editor.commands.setContent(wrapInPages(json), { emitUpdate: false });
+    } else if (layout.canvasType !== "page" && hasPages) {
+      editor.commands.setContent(unwrapPages(json), { emitUpdate: false });
+    }
+  }, [layout.canvasType, editor]);
+
+  /* ── Persist the in-progress draft ───────────────────────── */
+  // A draft has no address until it is saved, so it lives only in component
+  // state. Stash it (debounced) so the account-subtree remount on login/logout
+  // doesn't discard it. Cleared as soon as the page is saved or emptied.
+  useEffect(() => {
+    if (!isDraft || !md.trim()) {
+      clearDraft();
+      return;
+    }
+    const timer = setTimeout(
+      () =>
+        saveDraft({
+          content:
+            isRichDocument && editor
+              ? serializeRichDocument(editor.getJSON(), sourcePackageRef.current)
+              : md,
+          format: isRichDocument ? "prosemirror-json" : "markdown",
+          localOnly: draftLocalOnly,
+          layout,
+        }),
+      300,
+    );
+    return () => clearTimeout(timer);
+  }, [isDraft, md, draftLocalOnly, isRichDocument, editor, layout]);
+
   /* ── Seed a fresh Yjs doc from the existing snapshot ───── */
   // A brand-new collab session's Y.Doc starts empty and the Collaboration
   // extension can't know the pre-collab markdown snapshot. Give the initial
   // sync-step round-trip a chance to pull a peer's history first (the
-  // isCollabReady grace period); only seed if the doc is still empty. The seed
-  // uses mdRef (the live editor markdown) rather than the original snapshot, so
-  // anything the user typed while the session was connecting is preserved. Runs
-  // at most once per editor instance so it never clobbers collaborators' content.
+  // isCollabReady grace period); only seed if the doc is still empty. Runs at
+  // most once per editor instance so it never clobbers collaborators' content.
   const seededCollabDocRef = useRef(false);
   useEffect(() => {
     seededCollabDocRef.current = false;
@@ -991,11 +1705,40 @@ export function DocumentEditorController({
     if (!isCollabReady || !editor || seededCollabDocRef.current) return;
     seededCollabDocRef.current = true;
     if (editor.getText().trim()) return;
-    const seedSource = mdRef.current.trim() ? mdRef.current : initialContent;
-    if (seedSource.trim()) {
-      editor.commands.setContent(seedSource);
+    const seedSource =
+      initialParsed.kind === "rich"
+        ? initialParsed.doc
+        : mdRef.current.trim()
+          ? mdRef.current
+          : initialParsed.markdown;
+    if (
+      seedSource &&
+      (typeof seedSource === "string" ? seedSource.trim() : true)
+    ) {
+      editor.commands.setContent(
+        typeof seedSource === "string" || layout.canvasType !== "page"
+          ? seedSource
+          : wrapInPages(seedSource),
+      );
     }
-  }, [isCollabReady, editor, initialContent]);
+  }, [isCollabReady, editor, initialParsed]);
+
+  // Once the editor bound to the live session exists (not the pre-session one
+  // still rendered for a moment), put the caret where the user clicked while
+  // the editor was locked.
+  useEffect(() => {
+    if (!editor || !isCollabReady || !connectingClickRef.current) return;
+    if (!editor.extensionManager.extensions.some((ext) => ext.name === "collaboration")) return;
+    const click = connectingClickRef.current;
+    connectingClickRef.current = null;
+    // After the re-created editor's view is laid out.
+    requestAnimationFrame(() => {
+      if (editor.isDestroyed || !editor.isEditable) return;
+      const pos = editor.view.posAtCoords({ left: click.x, top: click.y })?.pos;
+      if (typeof pos === "number") editor.chain().focus().setTextSelection(pos).run();
+      else editor.commands.focus();
+    });
+  }, [isCollabReady, editor]);
 
   const activeTextSuggestion = textSuggest.suggestion;
   const localAIPrefs = textSuggest.prefs;
@@ -1062,12 +1805,14 @@ export function DocumentEditorController({
   /* ── Lock the editor during preview/review ────────────── */
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(mode !== "preview" && !proofreadReview, false);
-  }, [mode, editor, proofreadReview]);
+    editor.setEditable(mode !== "preview" && !proofreadReview && !isCollabConnecting, false);
+  }, [mode, editor, proofreadReview, isCollabConnecting]);
 
   /* ── Sync split-mode Markdown when returning to edit ──── */
   useEffect(() => {
-    if (!editor || mode !== "edit") return;
+    const previous = previousModeRef.current;
+    previousModeRef.current = mode;
+    if (!editor || mode !== "edit" || previous !== "split") return;
     if (skipNextEditModeSyncRef.current) {
       skipNextEditModeSyncRef.current = false;
       setWordCount(editor.storage.characterCount.words());
@@ -1075,12 +1820,21 @@ export function DocumentEditorController({
       return;
     }
     // Switching back to WYSIWYG: sync TipTap with whatever was typed in the
-    // split textarea. Pass `false` (not a truthy object) so onUpdate doesn't
-    // fire and clobber mdRef with a re-serialized version.
-    editor.commands.setContent(mdRef.current, { emitUpdate: false });
+    // split textarea. Preview→edit keeps the canonical rich JSON untouched so
+    // images, columns and opaque OOXML nodes are not round-tripped through
+    // Markdown.
+    const nextContent = isRichDocument
+      ? parseMarkdownDocument(editor, mdRef.current).toJSON()
+      : mdRef.current;
+    editor.commands.setContent(
+      typeof nextContent !== "string" && layout.canvasType === "page"
+        ? wrapInPages(nextContent)
+        : nextContent,
+      { emitUpdate: false },
+    );
     setWordCount(editor.storage.characterCount.words());
     setCharCount(editor.storage.characterCount.characters());
-  }, [mode, editor]);
+  }, [mode, editor, isRichDocument]);
 
   const handleProofread = async (instruction: string) => {
     const before = mdRef.current;
@@ -1265,7 +2019,9 @@ export function DocumentEditorController({
   }, [focusMode, focusAnimation, handleToggleFocusMode]);
 
   /* ── Warn on browser close / refresh ───────────────────── */
-  const hasUnsavedChanges = md !== lastSavedMdRef.current;
+  const hasUnsavedChanges =
+    md !== lastSavedMdRef.current ||
+    !layoutEquals(layout, lastSavedLayoutRef.current);
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -1284,7 +2040,11 @@ export function DocumentEditorController({
   // the content can mark it saved and navigate in the same tick (see the
   // view-only share path) — a plain boolean would be stale from the previous
   // render and still block.
-  const blocker = useBlocker(() => mdRef.current !== lastSavedMdRef.current);
+  const blocker = useBlocker(
+    () =>
+      mdRef.current !== lastSavedMdRef.current ||
+      !layoutEquals(layout, lastSavedLayoutRef.current),
+  );
 
   /* ── Auto-save: debounced 30s after last content change ── */
   // Only fires for existing (non-draft) documents that the user can edit.
@@ -1293,7 +2053,12 @@ export function DocumentEditorController({
   // to avoid stale closure issues.
   useEffect(() => {
     // Don't even set the timer if there's nothing to save
-    if (md === lastSavedMdRef.current) return;
+    if (
+      md === lastSavedMdRef.current &&
+      layoutEquals(layout, lastSavedLayoutRef.current)
+    ) {
+      return;
+    }
 
     // Bind this timer to the document that was active when the edit was made.
     // If the active document changes before the timer fires (e.g. the user
@@ -1320,7 +2085,7 @@ export function DocumentEditorController({
     }, AUTO_SAVE_DELAY_MS);
 
     return () => clearTimeout(timer);
-  }, [md]);
+  }, [md, layout]);
 
   /* ── Resync when active version changes (relay updates) ── */
   useEffect(() => {
@@ -1336,52 +2101,53 @@ export function DocumentEditorController({
     // Never clobber unsaved changes the user is currently editing
     if (mdRef.current !== lastSavedMdRef.current) return;
     const content = activeVersion.decryptedContent ?? "";
-    mdRef.current = content;
-    setMd(content);
-    lastSavedMdRef.current = content;
-    if (editor) {
-      const { from, to } = editor.state.selection;
-      editor.commands.setContent(content, { emitUpdate: false });
-      // Restore cursor, clamped to new doc length in case content shrank
-      const docSize = editor.state.doc.content.size;
-      editor.commands.setTextSelection({
-        from: Math.min(from, docSize),
-        to: Math.min(to, docSize),
-      });
-      setWordCount(editor.storage.characterCount.words());
-      setCharCount(editor.storage.characterCount.characters());
-    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const parsed = await resolveRichDocument(content);
+        if (cancelled || !editor) return;
+        const { from, to } = editor.state.selection;
+        if (parsed.kind === "rich") {
+          if (!parsed.doc) return;
+          editor.commands.setContent(
+            layout.canvasType === "page" ? wrapInPages(parsed.doc) : parsed.doc,
+            { emitUpdate: false },
+          );
+          lastSavedDocRef.current = JSON.stringify(parsed.doc);
+          bodyManifestRef.current = parsed.bodyManifest;
+          blossomKeyRef.current = parsed.blossomKey;
+        } else {
+          editor.commands.setContent(parsed.markdown, { emitUpdate: false });
+          lastSavedDocRef.current = "";
+        }
+        const markdown = getEditorMarkdown(editor);
+        mdRef.current = markdown;
+        setMd(markdown);
+        lastSavedMdRef.current = markdown;
+        lastSavedContentRef.current = content;
+        // Restore cursor, clamped to new doc length in case content shrank
+        const docSize = editor.state.doc.content.size;
+        editor.commands.setTextSelection({
+          from: Math.min(from, docSize),
+          to: Math.min(to, docSize),
+        });
+        setWordCount(editor.storage.characterCount.words());
+        setCharCount(editor.storage.characterCount.characters());
+      } catch (err) {
+        console.error("Could not resync page body:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [activeVersion?.event.id]);
-
-  const handleSelectVersion = (eventId: string) => {
-    setPendingVersionId(eventId);
-    setHistoryConfirmOpen(true);
-  };
-
-  const applyHistoricalVersion = () => {
-    if (!history || !pendingVersionId) return;
-
-    const version = history.versions.find(
-      (v) => v.event.id === pendingVersionId,
-    );
-    if (!version) return;
-
-    const content = version.decryptedContent ?? "";
-    mdRef.current = content;
-    setMd(content);
-    lastSavedMdRef.current = content;
-    if (editor) {
-      editor.commands.setContent(content, { emitUpdate: false });
-    }
-    setMode("preview");
-    setHistoryConfirmOpen(false);
-    setPendingVersionId(null);
-  };
 
   /* ── File upload ───────────────────────────────────────── */
 
   const handleFileUpload = async (file: File) => {
-    if (!editor) return;
+    // Into the header/footer band being edited (a logo), else the body.
+    const target = formattingEditor ?? editor;
+    if (!target) return;
 
     if (blossomServers.length === 0) {
       setToast({ open: true, message: "No blossom servers configured", severity: "error" });
@@ -1398,8 +2164,8 @@ export function DocumentEditorController({
 
       // Move cursor to end of current selection first — prevents replacing a
       // selected file node when the user uploads another while one is selected.
-      const insertPos = editor.state.selection.to;
-      editor.chain()
+      const insertPos = target.state.selection.to;
+      target.chain()
         .setTextSelection(insertPos)
         .insertContent({
           type: "encryptedFile",
@@ -1434,6 +2200,7 @@ export function DocumentEditorController({
     address: string,
     content: string,
     localOnly = false,
+    kind: number = documentKind,
   ) => {
     const dTag = address.split(":")?.[2];
     // v2: the content event's `a` tag is the capability-derived room (not the
@@ -1447,7 +2214,9 @@ export function DocumentEditorController({
     // Keep the timestamp strictly above this document's newest known version.
     const prevAt = documents.get(address)?.versions.at(-1)?.event.created_at ?? 0;
     const createdAt = nextContentCreatedAt(prevAt);
-    // Kind-33457 content is plain Markdown; Yjs is a live-only layer (not stored).
+    // KIND_FILE content is legacy Markdown; KIND_RICH_DOCUMENT content is the
+    // versioned ProseMirror JSON envelope. Yjs is a live-only layer (not stored).
+    // Layout/styles live in the document's encrypted kind-34579 metadata.
     const encryptedContent = await encryptContent(content, viewKey);
     if (!encryptedContent) throw new Error("Encryption failed");
 
@@ -1463,7 +2232,7 @@ export function DocumentEditorController({
         ? getPublicKey(hexToBytes(editKey))
         : await signer.getPublicKey();
       const template = {
-        kind: KIND_FILE,
+        kind,
         tags: eventTags,
         content: encryptedContent,
         created_at: createdAt,
@@ -1473,7 +2242,7 @@ export function DocumentEditorController({
     } else if (editKey) {
       stored = finalizeEvent(
         {
-          kind: KIND_FILE,
+          kind,
           tags: eventTags,
           content: encryptedContent,
           created_at: createdAt,
@@ -1484,7 +2253,7 @@ export function DocumentEditorController({
       const signer = await signerManager.getSigner();
       if (!signer) throw new Error("No signer available");
       stored = await signer.signEvent({
-        kind: KIND_FILE,
+        kind,
         tags: eventTags,
         content: encryptedContent,
         created_at: createdAt,
@@ -1528,7 +2297,10 @@ export function DocumentEditorController({
     }
   };
 
-  const saveNewDocument = async (content: string): Promise<string> => {
+  const saveNewDocument = async (
+    content: string,
+    newLayout: PageLayout = layout,
+  ): Promise<string> => {
     const dTag = makeTag(6);
     let pubkey: string;
     if (editKey) pubkey = getPublicKey(hexToBytes(editKey));
@@ -1536,13 +2308,16 @@ export function DocumentEditorController({
       const signer = await signerManager.getSigner();
       pubkey = await signer.getPublicKey();
     }
-    const address = `${KIND_FILE}:${pubkey}:${dTag}`;
-    await saveSnapshotWithAddress(address, content, draftLocalOnly);
+    const address = `${KIND_RICH_DOCUMENT}:${pubkey}:${dTag}`;
+    await saveSnapshotWithAddress(address, content, draftLocalOnly, KIND_RICH_DOCUMENT);
+    if (!layoutEquals(newLayout, DEFAULT_PAGE_LAYOUT)) {
+      await setDocLayout(address, newLayout);
+    }
     if (draftLocalOnly) markLocalOnly(address, true);
     setSelectedDocumentId(address);
     const naddr = nip19.naddrEncode({
       pubkey,
-      kind: KIND_FILE,
+      kind: KIND_RICH_DOCUMENT,
       identifier: dTag,
     });
 
@@ -1559,7 +2334,67 @@ export function DocumentEditorController({
   };
 
   const saveExistingDocument = async (address: string, content: string) => {
-    await saveSnapshotWithAddress(address, content, isLocalOnly);
+    await saveSnapshotWithAddress(address, content, isLocalOnly, documentKind);
+  };
+
+  /**
+   * Move a personal legacy Markdown page to the rich kind: publish the rich
+   * body at the same pubkey + d-tag, carry its metadata over, retire the old
+   * event and switch the editor to the new address. Old links to the legacy
+   * address are redirected by DocPage.
+   */
+  const upgradeLegacyDocument = async (
+    legacyAddress: string,
+    richAddress: string,
+    content: string,
+    newLayout: PageLayout = layout,
+  ) => {
+    const [, pubkey, ...rest] = richAddress.split(":");
+    const naddr = nip19.naddrEncode({
+      kind: KIND_RICH_DOCUMENT,
+      pubkey,
+      identifier: rest.join(":"),
+    });
+
+    // The page may already have been upgraded elsewhere (another device or tab)
+    // while this copy was open. Writing again would replace that newer rich
+    // version with this stale Markdown body, so refuse and keep the edits.
+    const existing =
+      documents.get(richAddress)?.versions.at(-1)?.event ??
+      (await fetchDocumentByNaddr(relays, naddr, () => {}));
+    if (existing) {
+      if (!documents.has(richAddress)) await addDocument(existing);
+      throw new LegacyUpgradeConflictError();
+    }
+
+    await saveSnapshotWithAddress(
+      richAddress,
+      content,
+      isLocalOnly,
+      KIND_RICH_DOCUMENT,
+    );
+    await moveDocMetadata(legacyAddress, richAddress, { layout: newLayout });
+    if (isLocalOnly) markLocalOnly(richAddress, true);
+
+    setSelectedDocumentId(richAddress);
+    navigate(`/doc/${naddr}`, { replace: true });
+
+    // Retiring the old page is best effort: the rich copy is already saved, and
+    // the document list hides a legacy page once its rich copy exists.
+    if (!isLocalOnly) {
+      try {
+        await deleteEvent({
+          address: legacyAddress,
+          relays,
+          reason: "Upgraded to a rich document",
+          eventIds: history?.versions.map((v) => v.event.id) ?? [],
+        });
+      } catch (err) {
+        console.warn("Could not retire the legacy page:", err);
+      }
+    }
+    removeDocument(legacyAddress);
+    removeLocalEvent(legacyAddress).catch(() => {});
   };
 
   const handleToggleLocalOnly = async () => {
@@ -1583,7 +2418,7 @@ export function DocumentEditorController({
   };
 
   const handleSave = async (silent = false): Promise<boolean> => {
-    if (saving) return false;
+    if (saving || hydratingBody) return false;
 
     // In WYSIWYG mode, read from editor (avoids stale React state).
     // In split/preview mode, mdRef is updated by the textarea onChange.
@@ -1592,16 +2427,105 @@ export function DocumentEditorController({
         ? getEditorMarkdown(editor)
         : mdRef.current;
 
-    if (mdToSave === lastSavedMdRef.current) return true;
+    // A personal legacy page is rewritten as a rich document on save. Shared
+    // pages (keys, roster, shared copy) keep their kind so links keep working.
+    const upgradeAddress =
+      !isDraft &&
+      documentKind === KIND_FILE &&
+      isOwner &&
+      !viewKey &&
+      !editKey &&
+      !sharedAsAddress &&
+      getKeys(selectedDocumentId!).length === 0
+        ? upgradedDocumentAddress(selectedDocumentId!)
+        : null;
+    const writesRich = isRichDocument || !!upgradeAddress;
+
+    // Header/footer still carried by the layout (template, DOCX import, older
+    // layouts) move into the document now that its content is loaded.
+    let saveLayout = layout;
+    if (writesRich && editor && (layout.header || layout.footer)) {
+      const present = bandsFromEditorDoc(editor.state.doc)[0] ?? { header: {}, footer: {} };
+      let chain = editor.chain();
+      if (layout.header && !("default" in present.header)) {
+        chain = chain.setBand("header", "default", bandDocFromSlots(layout.header));
+      }
+      if (layout.footer && !("default" in present.footer)) {
+        chain = chain.setBand("footer", "default", bandDocFromSlots(layout.footer));
+      }
+      chain.setMeta("addToHistory", false).run();
+      const { header: _header, footer: _footer, ...rest } = layout;
+      saveLayout = rest as PageLayout;
+      setLayout(saveLayout);
+    }
+
+    const rawDoc =
+      writesRich && editor
+        ? mode === "split"
+          ? parseMarkdownDocument(editor, mdToSave).toJSON()
+          : editor.getJSON()
+        : undefined;
+    const docToSave =
+      rawDoc && layout.canvasType === "page" ? unwrapPages(rawDoc) : rawDoc;
+    const docChanged = isDraft || upgradeAddress
+      ? true
+      : isRichDocument
+        ? !!docToSave && JSON.stringify(docToSave) !== lastSavedDocRef.current
+        : mdToSave !== lastSavedMdRef.current;
+    const layoutChanged = !layoutEquals(saveLayout, lastSavedLayoutRef.current);
+    if (!docChanged && !layoutChanged) return true;
 
     setSaving(true);
     const prevSavedMd = lastSavedMdRef.current;
-    lastSavedMdRef.current = mdToSave; // update before navigate() fires in saveNewDocument
+    const prevSavedContent = lastSavedContentRef.current;
+    const prevSavedDoc = lastSavedDocRef.current;
+    const prevSavedManifest = bodyManifestRef.current;
+    const prevBlossomKey = blossomKeyRef.current;
+    const prevSavedLayout = lastSavedLayoutRef.current;
+    let contentToSave = lastSavedContentRef.current;
+
     try {
+      if (writesRich && docToSave) {
+        const prepared = await prepareRichDocumentForStorage(docToSave, {
+          ooxml: sourcePackageRef.current,
+          servers: blossomServers,
+          localOnly: isLocalOnly || (isDraft && draftLocalOnly),
+          previous: bodyManifestRef.current,
+          blossomKey: blossomKeyRef.current,
+        });
+        contentToSave = prepared.content;
+        bodyManifestRef.current = prepared.bodyManifest;
+        blossomKeyRef.current = prepared.blossomKey;
+        lastSavedDocRef.current = JSON.stringify(docToSave);
+      } else if (!writesRich) {
+        contentToSave = mdToSave;
+      }
+
+      lastSavedMdRef.current = mdToSave; // update before navigate() fires in saveNewDocument
+      // mdToSave is read fresh from the editor; mdRef can lag behind edits made
+      // without an update event (e.g. wrapping into page sheets), which would
+      // leave a just-saved page looking dirty and block the navigation.
+      if (mdRef.current !== mdToSave) {
+        mdRef.current = mdToSave;
+        setMd(mdToSave);
+      }
+      lastSavedContentRef.current = contentToSave;
+      // The navigation below is synchronous with the save; mark both saved now so
+      // the unsaved-changes blocker sees the page as saved.
+      lastSavedLayoutRef.current = saveLayout;
+
       if (isDraft) {
-        await saveNewDocument(mdToSave);
+        await saveNewDocument(contentToSave, saveLayout);
+      } else if (upgradeAddress) {
+        await upgradeLegacyDocument(
+          selectedDocumentId!,
+          upgradeAddress,
+          contentToSave,
+          saveLayout,
+        );
       } else {
-        await saveExistingDocument(selectedDocumentId!, mdToSave);
+        if (docChanged) await saveExistingDocument(selectedDocumentId!, contentToSave);
+        if (layoutChanged) await setDocLayout(selectedDocumentId!, saveLayout);
       }
       setLastSavedAt(new Date());
       setWasAutoSaved(silent);
@@ -1625,10 +2549,18 @@ export function DocumentEditorController({
       return true;
     } catch (err) {
       lastSavedMdRef.current = prevSavedMd; // restore so unsaved indicator reappears
+      lastSavedContentRef.current = prevSavedContent;
+      lastSavedDocRef.current = prevSavedDoc;
+      bodyManifestRef.current = prevSavedManifest;
+      blossomKeyRef.current = prevBlossomKey;
+      lastSavedLayoutRef.current = prevSavedLayout;
       console.error("Save failed:", err);
       setToast({
         open: true,
-        message: "Failed to save!",
+        message:
+          err instanceof LegacyUpgradeConflictError
+            ? err.message
+            : "Failed to save!",
         severity: "error",
       });
       return false;
@@ -1669,10 +2601,7 @@ export function DocumentEditorController({
   /* ── Export helpers ──────────────────────────────────────── */
 
   const getDocTitle = () => {
-    const firstLine = mdRef.current.split("\n").find((l) => l.trim());
-    return firstLine
-      ? firstLine.replace(/^#+\s*/, "").trim().slice(0, 60) || "Untitled"
-      : "Untitled";
+    return heuristicTitle(mdRef.current, 60) || "Untitled";
   };
 
   const handleExportMarkdown = () => {
@@ -1682,7 +2611,7 @@ export function DocumentEditorController({
   const handleExportHtml = () => {
     if (!editor) return;
     const html = editor.getHTML();
-    void exportAsHtml(html, getDocTitle());
+    void exportAsHtml(html, getDocTitle(), layout, { bands: sectionBands, ...bandFieldContext });
   };
 
   const handleExportPlainText = () => {
@@ -1691,12 +2620,43 @@ export function DocumentEditorController({
 
   const handleExportPdf = () => {
     if (!editor) return;
-    void exportAsPdf(editor.getHTML(), getDocTitle());
+    void exportAsPdf(editor.getHTML(), getDocTitle(), layout, { bands: sectionBands, ...bandFieldContext });
   };
 
-  const handleExportDoc = () => {
+  const handleExportDoc = async () => {
     if (!editor) return;
-    void exportAsDocx(editor.getHTML(), getDocTitle());
+    const source = sourcePackageRef.current;
+    let packageBase64: string | undefined;
+    try {
+      packageBase64 = await resolveOoxmlPackageBase64(source);
+    } catch (err) {
+      console.warn("Could not load the original DOCX package:", err);
+    }
+    if (packageBase64) {
+      try {
+        const blob = await richDocumentToDocxBlob(
+          packageBase64,
+          layout.canvasType === "page"
+            ? unwrapPages(editor.getJSON())
+            : editor.getJSON(),
+          layout,
+        );
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = `${getDocTitle()}.docx`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        setTimeout(() => {
+          document.body.removeChild(anchor);
+          URL.revokeObjectURL(url);
+        }, 100);
+        return;
+      } catch (err) {
+        console.warn("OOXML export failed; falling back to HTML->DOCX:", err);
+      }
+    }
+    void exportAsDocx(editor.getHTML(), getDocTitle(), layout, { bands: sectionBands, ...bandFieldContext });
   };
 
   const handleFormCreated = (naddr: string, nkeys?: string) => {
@@ -1706,6 +2666,32 @@ export function DocumentEditorController({
       .focus()
       .insertContent({ type: "nostrForm", attrs: { naddr, nkeys: nkeys ?? null } })
       .run();
+  };
+
+  const handleSelectPageLink = (address: string, title: string) => {
+    if (!editor) return;
+    insertPageLinkMark(editor, address, title);
+  };
+
+  const handleCreateLinkedPage = async (title: string) => {
+    if (!editor) throw new Error("Editor not ready");
+    await createLinkedPage(editor, title, `# ${title}\n\n`);
+  };
+
+  const handleTextColorChange = (color: string) => {
+    const target = formattingEditor;
+    if (!target) return;
+    const { selection } = target.state;
+    if (selection.empty) {
+      const { $from } = selection;
+      const from = $from.start();
+      const to = $from.end();
+      if (to > from) {
+        target.chain().focus().setTextSelection({ from, to }).setColor(color).run();
+        return;
+      }
+    }
+    target.chain().focus().setColor(color).run();
   };
 
   /* Build a FormsSigner adapter from the app's signerManager */
@@ -1871,19 +2857,16 @@ export function DocumentEditorController({
             saving={saving}
             mode={mode}
             onSetMode={(newMode) => {
-              // Pre-sync TipTap before the re-render so that if onUpdate fires
-              // during EditorContent remount it fires with the correct content.
-              if (newMode === "edit" && editor) {
-                editor.commands.setContent(mdRef.current, { emitUpdate: false });
-              }
+              // The split→edit sync effect applies split-mode Markdown. Keeping
+              // this handler free of setContent preserves rich JSON nodes on
+              // preview→edit switches.
               setMode(newMode);
             }}
             onSave={() => handleSave(false)}
             handleDelete={handleDelete}
             onShare={handleShareClick}
-            versions={versions}
-            onSelectVersion={handleSelectVersion}
-            editor={editor}
+            editor={formattingEditor}
+            formattingDisabled={isCollabConnecting}
             focusMode={focusMode}
             onToggleFocusMode={handleToggleFocusMode}
             isViewOnly={isViewOnly}
@@ -1910,6 +2893,43 @@ export function DocumentEditorController({
               void textSuggest.updatePrefs({ ...textSuggest.prefs, enabled: next });
             }}
             onTextSuggestSettingsSaved={() => void textSuggest.reload()}
+            onOpenPageSetup={canEditLayout ? openPageSetup : undefined}
+            canvasType={layout.canvasType}
+            onToggleCanvas={
+              canEditLayout
+                ? () =>
+                    handleApplyLayout({
+                      ...layout,
+                      canvasType: layout.canvasType === "page" ? "notes" : "page",
+                    })
+                : undefined
+            }
+            pageViewMode={pageViewMode}
+            onTogglePageViewMode={togglePageViewMode}
+            onInsertPageLink={!isViewOnly ? () => setPageLinkOpen(true) : undefined}
+            baseFontFamily={layout.fontFamily}
+            onBaseFontChange={
+              canEditLayout
+                ? (family) => handleApplyLayout({ ...layout, fontFamily: family })
+                : undefined
+            }
+            baseFontSizePt={layout.styles?.paragraph?.fontSizePt ?? layout.fontSizePt}
+            onBaseFontSizeChange={
+              canEditLayout
+                ? (fontSizePt) =>
+                    handleApplyLayout({
+                      ...layout,
+                      fontSizePt,
+                      styles: {
+                        ...layout.styles,
+                        paragraph: { ...layout.styles?.paragraph, fontSizePt: undefined },
+                      },
+                    })
+                : undefined
+            }
+            accentColor={accentColor}
+            onAccentColorChange={canEditLayout ? handleAccentColorChange : undefined}
+            onTextColorChange={!isViewOnly ? handleTextColorChange : undefined}
             proofreadDocumentLength={md.length}
             proofreadStatus={textSuggest.proofreadStatus}
             onProofread={handleProofread}
@@ -1942,25 +2962,31 @@ export function DocumentEditorController({
             onReject={rejectProofread}
           />
         ) : (
-          <DocEditorSurface
-            value={md}
-            editor={editor}
-            mode={mode}
-            onChange={(value) => {
-              // Used by the split-mode markdown textarea
-              mdRef.current = value;
-              setMd(value);
-            }}
-            onToggleMode={() => setMode("edit")}
-            isMobile={isMobile}
-            canEdit={!isViewOnly}
-            commentsEnabled={commentsEnabled}
-            showComments={commentsEnabled && showComments}
-            onCloseComments={() => setShowComments(false)}
-            docEventId={activeVersion?.event.id ?? ""}
-            onCommentClick={(id) => { setActiveCommentId(id); setShowComments(true); }}
-            activeCommentId={activeCommentId}
-          />
+          <HeaderFooterEditingProvider value={headerFooterEditing}>
+            <DocEditorSurface
+              value={md}
+              editor={editor}
+              layout={layout}
+              viewMode={pageViewMode}
+              mode={mode}
+              onChange={(value) => {
+                // Used by the split-mode markdown textarea
+                mdRef.current = value;
+                setMd(value);
+              }}
+              onToggleMode={() => setMode("edit")}
+              isMobile={isMobile}
+              canEdit={!isViewOnly}
+              readOnly={isCollabConnecting}
+              commentsEnabled={commentsEnabled}
+              showComments={commentsEnabled && showComments}
+              onCloseComments={() => setShowComments(false)}
+              docEventId={activeVersion?.event.id ?? ""}
+              onCommentClick={(id) => { setActiveCommentId(id); setShowComments(true); }}
+              activeCommentId={activeCommentId}
+              onOpenPage={handleOpenPageLink}
+            />
+          </HeaderFooterEditingProvider>
         )}
       </Paper>
 
@@ -2017,9 +3043,18 @@ export function DocumentEditorController({
         )}
         {isCollabDoc && (collaborators.size > 0 || !isCollabReady) && (
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-            {!isCollabReady && (
+            {isCollabConnecting && (
               <Typography variant="caption" color="text.secondary">
                 Connecting…
+              </Typography>
+            )}
+            {collabFailed && (
+              <Typography
+                variant="caption"
+                color="warning.main"
+                title="Your edits are saved as usual, but others' changes won't appear until you reload."
+              >
+                Live editing unavailable
               </Typography>
             )}
             <PresenceAvatars collaborators={collaborators} />
@@ -2136,18 +3171,6 @@ export function DocumentEditorController({
         }}
         onCancel={() => setLocalOnlyConfirmOpen(false)}
       />
-      <ConfirmModal
-        open={historyConfirmOpen}
-        title="Open Historical Version?"
-        description="If you edit this version and save, it will overwrite the current document."
-        confirmText="Open Version"
-        cancelText="Cancel"
-        onConfirm={applyHistoricalVersion}
-        onCancel={() => {
-          setHistoryConfirmOpen(false);
-          setPendingVersionId(null);
-        }}
-      />
       {/* ── Unsaved navigation warning ────────────────────── */}
       <ConfirmModal
         open={blocker.state === "blocked"}
@@ -2231,6 +3254,22 @@ export function DocumentEditorController({
         onPick={handleFormCreated}
       />
 
+      <PageLinkDialog
+        open={pageLinkOpen}
+        onClose={() => setPageLinkOpen(false)}
+        currentAddress={selectedDocumentId}
+        onSelect={handleSelectPageLink}
+        onCreate={handleCreateLinkedPage}
+      />
+
+      <PageSetupDialog
+        open={pageSetupOpen}
+        layout={sectionLayout(layout, sectionInfo.setups, setupSection)}
+        sections={{ count: sectionCount, current: setupSection }}
+        onClose={() => setPageSetupOpen(false)}
+        onSave={handleApplyPageSetup}
+      />
+
       <PublishArticleDialog
         open={publishTarget !== null}
         target={publishTarget ?? "longform"}
@@ -2286,15 +3325,20 @@ export function DocumentEditorController({
               // owner's last version (relays drop equal-or-older replaceables).
               const lastAt = history?.versions.at(-1)?.event.created_at ?? 0;
               const createdAt = nextContentCreatedAt(lastAt);
+              const shareContent = isRichDocument
+                ? lastSavedContentRef.current
+                : md;
               const sharedEvent = await enableGroupSharing(
                 target.owner,
                 target.d,
                 vk,
-                md,
+                shareContent,
                 relays,
                 open ? [] : shareMembers,
                 mode,
                 createdAt,
+                target.kind,
+                layout,
               );
               // Register the viewKey+version locally right away so this session's
               // live/hydration paths decrypt the owner's own viewKey-encrypted
@@ -2309,9 +3353,11 @@ export function DocumentEditorController({
               // Mark the snapshot saved so the unsaved-changes blocker doesn't
               // intercept the navigation.
               lastSavedMdRef.current = md;
+              lastSavedContentRef.current = shareContent;
+              lastSavedLayoutRef.current = layout;
               setLastSavedAt(new Date());
               const naddr = nip19.naddrEncode({
-                kind: KIND_FILE,
+                kind: target.kind,
                 pubkey: target.owner,
                 identifier: target.d,
               });
@@ -2322,10 +3368,13 @@ export function DocumentEditorController({
             }
           }
 
+          const shareContent = isRichDocument
+            ? lastSavedContentRef.current
+            : md;
           const result = await handleGeneratePrivateLink(
             canEdit,
             selectedDocumentId,
-            md,
+            shareContent,
             relays,
             // Rotating a view link must mint a fresh viewKey — reusing the one
             // this session already adopted would leave every link handed out
@@ -2334,6 +3383,7 @@ export function DocumentEditorController({
             editKey,
             blossomServers,
             history?.versions.at(-1)?.event.created_at ?? 0,
+            layout,
           );
 
           const sharedDocTag = [
@@ -2368,7 +3418,8 @@ export function DocumentEditorController({
             // this navigation, and if the user picks "stay" the session
             // never adopts the viewKey and the next save silently breaks the
             // link that was just handed out.
-            lastSavedMdRef.current = md;
+            lastSavedMdRef.current = mdRef.current;
+            lastSavedLayoutRef.current = layout;
             setLastSavedAt(new Date());
             const [kind, pubkey, identifier] = result.address.split(":");
             const naddr = nip19.naddrEncode({
