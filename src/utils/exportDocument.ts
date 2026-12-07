@@ -13,6 +13,9 @@ import {
   ImageRun,
   BorderStyle,
   PageNumber,
+  SimpleField,
+  TextWrappingType,
+  type ParagraphChild,
   Tab,
   TabStopType,
   Table,
@@ -23,20 +26,30 @@ import {
   convertInchesToTwip,
 } from "docx";
 import type { JSONContent } from "@tiptap/core";
-import { bandHtml } from "../components/editor/headerFooter";
+import { bandHtml, withFieldValues } from "../components/editor/headerFooter";
+// The package's exports map hides dist/, so import the polyfill by path; Vite
+// serves it in dev and emits it as a hashed asset in the build.
+import pagedPolyfillUrl from "../../node_modules/pagedjs/dist/paged.polyfill.min.js?url";
+import { defaultInstruction, type FieldKind } from "../lib/fields";
+import { EMU_PER_PX, type ImageFloat } from "../lib/imageFloat";
 import {
   bandForPage,
   bandHasContent,
+  resolveBand,
   type BandSet,
   type BandVariant,
-  type DocBands,
+  type SectionBands,
 } from "../lib/headerFooterDoc";
+import { pageSections, sectionLayout, type SectionSetup } from "../lib/sections";
 
 /** Optional extras for document exports. */
 export interface ExportOptions {
   filename?: string;
-  /** The document's header/footer bands (all variants). */
-  bands?: DocBands;
+  /** The document's header/footer bands, per section (all variants). */
+  bands?: SectionBands;
+  /** Values for title / author fields in the bands. */
+  title?: string;
+  author?: string;
 }
 import {
   DEFAULT_PAGE_LAYOUT,
@@ -194,31 +207,85 @@ function blockCssText(tag: string, style: BlockStyle | undefined): string {
 }
 
 /**
- * Split flattened editor HTML into pages (at page breaks) and give each page
- * the header/footer variant that applies to it, with page fields filled in.
+ * Split flattened HTML at page breaks: each page's HTML and the section
+ * settings it starts with (null = continues the section).
  */
-function paginateWithBands(html: string, bands?: DocBands): string {
+function splitPages(html: string): { pages: string[]; starts: (SectionSetup | null)[] } {
   const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
   const pages: string[][] = [[]];
+  const starts: (SectionSetup | null)[] = [null];
   for (const node of Array.from(doc.body.childNodes)) {
     if (node instanceof Element && node.hasAttribute("data-page-break")) {
       pages.push([]);
+      const raw = node.getAttribute("data-section");
+      let setup: SectionSetup | null = null;
+      if (raw != null) {
+        try {
+          setup = JSON.parse(raw || "{}");
+        } catch {
+          setup = {};
+        }
+      }
+      starts.push(setup);
       continue;
     }
-    pages[pages.length - 1].push(
-      node instanceof Element ? node.outerHTML : (node.textContent ?? ""),
-    );
+    pages[pages.length - 1].push(node instanceof Element ? node.outerHTML : (node.textContent ?? ""));
   }
+  return { pages: pages.map((parts) => parts.join("")), starts };
+}
+
+/**
+ * CSS variables locating each band on its page (for floating Word images,
+ * see lib/imageFloat): in the page flow (HTML) the header starts at the top
+ * margin; in Paged.js margin boxes it starts at the top of the page.
+ */
+function bandGeometryCss(
+  layout: PageLayout,
+  mode: "flow" | "margins",
+): Record<"header" | "footer", string> {
+  const { widthIn, heightIn } = getPageDimensions(layout);
+  const px = (inches: number) => `${Math.round(inches * 96)}px`;
+  const { margins } = layout;
+  const shared =
+    `--page-width: ${px(widthIn)}; --page-height: ${px(heightIn)}; ` +
+    `--page-margin-left: ${px(margins.left)}; --page-margin-right: ${px(margins.right)}; ` +
+    `--page-margin-top: ${px(margins.top)}; --page-margin-bottom: ${px(margins.bottom)}; ` +
+    `--band-page-left: ${px(margins.left)}; position: relative;`;
+  return {
+    header: `${shared} --band-page-top: ${mode === "flow" ? px(margins.top) : "0px"};`,
+    footer: `${shared} --band-page-top: ${px(heightIn - margins.bottom)};`,
+  };
+}
+
+/**
+ * Split flattened editor HTML into pages (at page breaks) and give each page
+ * the header/footer variant that applies to it, with page fields filled in.
+ */
+function paginateWithBands(
+  html: string,
+  bands?: SectionBands,
+  fields: { title?: string; author?: string } = {},
+  geometry?: Record<"header" | "footer", string>,
+): string {
+  const { pages, starts } = splitPages(html);
+  const { pages: info, sectionPageCounts } = pageSections(starts);
   const band = (kind: "header" | "footer", index: number) => {
-    const { doc: bandDoc } = bandForPage(bands?.[kind], index);
+    const { sectionIndex, firstInSection } = info[index];
+    const { set } = resolveBand(bands ?? [], kind, sectionIndex);
+    const { doc: bandDoc } = bandForPage(set, index, firstInSection);
     if (!bandHasContent(bandDoc)) return "";
     const tag = kind === "header" ? "header" : "footer";
-    return `<${tag} class="pages-${kind}">${bandHtml(bandDoc, index, pages.length)}</${tag}>`;
+    return `<${tag} class="pages-${kind}" style="${geometry?.[kind] ?? ""}">${bandHtml(bandDoc, {
+      pageIndex: index,
+      pageCount: pages.length,
+      sectionPageCount: sectionPageCounts[sectionIndex],
+      ...fields,
+    })}</${tag}>`;
   };
   return pages
     .map(
       (content, index) =>
-        `<section class="pages-page">${band("header", index)}<div class="pages-content">${content.join("")}</div>${band("footer", index)}</section>`,
+        `<section class="pages-page">${band("header", index)}<div class="pages-content">${content}</div>${band("footer", index)}</section>`,
     )
     .join("\n");
 }
@@ -266,6 +333,9 @@ function flattenPageSheetsForExport(html: string): string {
     if (index > 0) {
       const breakNode = doc.createElement("div");
       breakNode.setAttribute("data-page-break", "true");
+      // A sheet that starts a section keeps its settings on the break.
+      const section = sheet.getAttribute("data-section");
+      if (section != null) breakNode.setAttribute("data-section", section);
       sheet.parentNode?.insertBefore(breakNode, sheet);
     }
     while (sheet.firstChild) {
@@ -317,7 +387,13 @@ async function inlineEncryptedImagesForExport(html: string): Promise<string> {
         const dataUrl = await blobToDataUrl(blob);
         const parsedWidth = width ? Number(width) : null;
         const safeWidth = parsedWidth && Number.isFinite(parsedWidth) && parsedWidth > 0 ? parsedWidth : null;
-        const widthStyle = safeWidth ? ` style="width:${safeWidth}px;max-width:100%;height:auto;"` : "";
+        // A floating Word image keeps its position (see lib/imageFloat).
+        const floatStyle = node.getAttribute("data-float-style");
+        const widthStyle = floatStyle
+          ? ` style="${escapeHtml(floatStyle)}; height:auto;"`
+          : safeWidth
+            ? ` style="width:${safeWidth}px;max-width:100%;height:auto;"`
+            : "";
         node.outerHTML = `<img src="${dataUrl}" alt="${escapeHtml(filename)}"${widthStyle} />`;
         console.debug("inlineEncryptedImagesForExport: inlined image", { filename, src: src.slice(0, 120), size: blob.size, width: safeWidth });
       } catch {
@@ -972,7 +1048,12 @@ export async function exportAsHtml(
     .toLowerCase();
   const name = filename ?? (derived || "untitled");
   const exportHtml = await inlineEncryptedImagesForExport(
-    paginateWithBands(flattenPageSheetsForExport(html), bands),
+    paginateWithBands(
+      flattenPageSheetsForExport(html),
+      bands,
+      options,
+      bandGeometryCss(normalizePageLayout(layout ?? DEFAULT_PAGE_LAYOUT), "flow"),
+    ),
   );
   const fullHtml = styledHtmlDocument(exportHtml, title, layout);
   const blob = new Blob([fullHtml], { type: "text/html;charset=utf-8" });
@@ -983,16 +1064,137 @@ export async function exportAsHtml(
  * Export as PDF — opens the browser's native Print → Save as PDF dialog.
  * Zero dependencies. Generates flawless vector text and uses native print engine.
  */
+/**
+ * Print HTML laid out by Paged.js: the body flows across real printed pages
+ * (each page sheet starts a new one), headers/footers are running elements in
+ * the page margins with :first / :left variants, and page fields are CSS page
+ * counters, so numbers match the printed pages.
+ */
+function pagedPrintDocument(
+  html: string,
+  title: string,
+  layoutInput: PageLayout | undefined,
+  options: ExportOptions,
+): string {
+  const layout = normalizePageLayout(layoutInput ?? DEFAULT_PAGE_LAYOUT);
+  const dimensions = getPageDimensions(layout);
+  const { margins } = layout;
+  const { pages: sheets, starts } = splitPages(html);
+  const { pages: info, setups } = pageSections(starts);
+  const fields = { pageIndex: 0, pageCount: 1, title: options.title, author: options.author };
+
+  // Per section: each band variant's HTML (resolved through "link to
+  // previous") and its page geometry. A Paged.js handler places the right one
+  // in the margins of every printed page and fills in page numbers once the
+  // page count is known.
+  const sectionsHtml = setups.map((_, section) => {
+    const out: Record<string, Partial<Record<string, string>>> = { header: {}, footer: {} };
+    for (const kind of ["header", "footer"] as const) {
+      const { set } = resolveBand(options.bands ?? [], kind, section);
+      for (const variant of ["default", "first", "even"] as const) {
+        if (!(variant in set)) continue;
+        out[kind][variant] = bandHasContent(set[variant])
+          ? bandHtml(set[variant], fields, { pageCounters: true })
+          : "";
+      }
+    }
+    return out;
+  });
+  const sectionLayouts = setups.map((_, section) => sectionLayout(layout, setups, section));
+  const geometry = sectionLayouts.map((sectionLayoutValue) => bandGeometryCss(sectionLayoutValue, "margins"));
+  const namedPages = sectionLayouts
+    .map((value, section) => {
+      const size = getPageDimensions(value);
+      const m = value.margins;
+      return (
+        `.pages-sheet[data-section-index="${section}"] { page: section${section}; }\n` +
+        `@page section${section} { size: ${size.widthIn}in ${size.heightIn}in; margin: ${m.top}in ${m.right}in ${m.bottom}in ${m.left}in; }`
+      );
+    })
+    .join("\n");
+
+  const body = sheets
+    .map(
+      (content, index) =>
+        `<section class="pages-sheet${index > 0 ? " pages-sheet-break" : ""}" data-sheet="${index}" data-section-index="${info[index].sectionIndex}"${
+          info[index].firstInSection ? ' data-section-start="true"' : ""
+        }>${content}</section>`,
+    )
+    .join("\n");
+  const base = styledHtmlDocument(body, title, layout);
+  const pagedStyles = `
+    <style>
+      @page {
+        size: ${dimensions.widthIn}in ${dimensions.heightIn}in;
+        margin: ${margins.top}in ${margins.right}in ${margins.bottom}in ${margins.left}in;
+        @top-center { content: ""; }
+        @bottom-center { content: ""; }
+      }
+      ${namedPages}
+      body { margin: 0; padding: 0; max-width: none; }
+      .pages-sheet-break { break-before: page; }
+      .pagedjs_margin-top-center, .pagedjs_margin-bottom-center { width: 100%; }
+      .pages-band { width: 100%; text-align: left; font-size: 0.75em; color: #666; line-height: 1.4; }
+      .pages-band p { margin: 0; text-align: inherit; font-size: inherit; line-height: inherit; color: inherit; }
+      .pages-band img { max-height: 0.9in; width: auto; }
+      @media screen { .pagedjs_pages { background: #e5e7eb; } .pagedjs_page { background: #fff; margin: 0 auto 1rem; box-shadow: 0 2px 8px rgba(0,0,0,.15); } }
+    </style>
+    <script>window.PagedConfig = { auto: true };</script>
+    <script src="${new URL(pagedPolyfillUrl, window.location.href).href}"></script>
+    <script>
+      (function () {
+        var sections = ${JSON.stringify(sectionsHtml).replace(/</g, "\\u003c")};
+        var geometry = ${JSON.stringify(geometry)};
+        function pick(set, index, firstInSection) {
+          if (firstInSection && "first" in set) return set.first;
+          if (index % 2 === 1 && "even" in set) return set.even;
+          return set["default"] || "";
+        }
+        class PageBands extends Paged.Handler {
+          afterRendered(pages) {
+            var total = pages.length;
+            // Which section each printed page belongs to, and whether it is
+            // the first printed page of that section.
+            var placed = pages.map(function (page) {
+              var sheet = page.element.querySelector(".pages-sheet");
+              return {
+                section: sheet ? Number(sheet.getAttribute("data-section-index")) || 0 : 0,
+                first: !!sheet && sheet.getAttribute("data-section-start") === "true" && !sheet.hasAttribute("data-split-from"),
+              };
+            });
+            var counts = {};
+            placed.forEach(function (p) { counts[p.section] = (counts[p.section] || 0) + 1; });
+            pages.forEach(function (page, index) {
+              var where = placed[index];
+              var set = sections[where.section] || sections[0];
+              [["header", ".pagedjs_margin-top-center"], ["footer", ".pagedjs_margin-bottom-center"]].forEach(function (entry) {
+                var box = page.element.querySelector(entry[1] + " > .pagedjs_margin-content");
+                if (!box) return;
+                var html = pick(set[entry[0]], index, where.first);
+                var geo = (geometry[where.section] || geometry[0])[entry[0]];
+                box.innerHTML = html ? '<div class="pages-band pages-' + entry[0] + '" style="' + geo + '">' + html + "</div>" : "";
+                box.querySelectorAll('[data-page-field="page"]').forEach(function (el) { el.textContent = String(index + 1); });
+                box.querySelectorAll('[data-page-field="pages"]').forEach(function (el) { el.textContent = String(total); });
+                box.querySelectorAll('[data-page-field="sectionPages"]').forEach(function (el) { el.textContent = String(counts[where.section]); });
+              });
+            });
+            window.__pagesPaginated = true;
+          }
+        }
+        Paged.registerHandlers(PageBands);
+      })();
+    </script>`;
+  return base.replace("</head>", `${pagedStyles}\n</head>`);
+}
+
 export async function exportAsPdf(
   html: string,
   title: string,
   layout?: PageLayout,
   options: ExportOptions = {},
 ) {
-  const exportHtml = await inlineEncryptedImagesForExport(
-    paginateWithBands(flattenPageSheetsForExport(html), options.bands),
-  );
-  const fullHtml = styledHtmlDocument(exportHtml, title, layout);
+  const exportHtml = await inlineEncryptedImagesForExport(flattenPageSheetsForExport(html));
+  const fullHtml = pagedPrintDocument(exportHtml, title, layout, options);
   const printWindow = window.open("", "_blank");
   if (!printWindow) return;
 
@@ -1000,8 +1202,18 @@ export async function exportAsPdf(
   printWindow.document.close();
 
   await waitForImagesInWindow(printWindow);
+  // Paged.js lays the document out into printed pages first.
+  const started = Date.now();
+  while (
+    !(printWindow as Window & { __pagesPaginated?: boolean }).__pagesPaginated &&
+    Date.now() - started < 20_000 &&
+    !printWindow.closed
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (printWindow.closed) return;
 
-  // Trigger print after content and images are ready.
+  // Trigger print after content, images and pagination are ready.
   printWindow.addEventListener("afterprint", () => printWindow.close());
   printWindow.print();
 }
@@ -1058,7 +1270,34 @@ async function bandImageRun(attrs: Record<string, unknown>, maxWidthPx: number):
   const scale = Math.min(1, maxWidthPx / width, 96 / height);
   width = Math.round(width * scale);
   height = Math.round(height * scale);
-  return new ImageRun({ data: loaded.data, transformation: { width, height }, type });
+  const float = attrs.float as ImageFloat | null | undefined;
+  const floating = float
+    ? {
+        horizontalPosition: {
+          relative: float.h.relative,
+          ...(float.h.align ? { align: float.h.align } : { offset: Math.round((float.h.offset ?? 0) * EMU_PER_PX) }),
+        },
+        verticalPosition: {
+          relative: float.v.relative,
+          ...(float.v.align ? { align: float.v.align } : { offset: Math.round((float.v.offset ?? 0) * EMU_PER_PX) }),
+        },
+        wrap: {
+          type:
+            float.wrap === "square" ? TextWrappingType.SQUARE
+              : float.wrap === "tight" ? TextWrappingType.TIGHT
+                : float.wrap === "topAndBottom" ? TextWrappingType.TOP_AND_BOTTOM
+                  : TextWrappingType.NONE,
+        },
+        behindDocument: !!float.behind,
+        allowOverlap: true,
+      }
+    : undefined;
+  return new ImageRun({
+    data: loaded.data,
+    transformation: { width, height },
+    type,
+    ...(floating ? { floating: floating as never } : {}),
+  });
 }
 
 function runOptions(node: JSONContent, base: RunOptions): RunOptions {
@@ -1088,20 +1327,31 @@ async function bandRuns(
   nodes: JSONContent[] | undefined,
   base: RunOptions,
   maxWidthPx: number,
-): Promise<(TextRun | ImageRun)[]> {
-  const runs: (TextRun | ImageRun)[] = [];
+): Promise<ParagraphChild[]> {
+  const runs: ParagraphChild[] = [];
   for (const node of nodes ?? []) {
     if (node.type === "text") {
       runs.push(new TextRun({ ...runOptions(node, base), text: node.text ?? "" }));
     } else if (node.type === "hardBreak") {
       runs.push(new TextRun({ ...base, break: 1 }));
     } else if (node.type === "pageField") {
-      runs.push(
-        new TextRun({
-          ...runOptions(node, base),
-          children: [node.attrs?.kind === "pages" ? PageNumber.TOTAL_PAGES : PageNumber.CURRENT],
-        }),
-      );
+      const kind = node.attrs?.kind ?? "page";
+      if (kind === "page" || kind === "pages") {
+        runs.push(
+          new TextRun({
+            ...runOptions(node, base),
+            children: [kind === "pages" ? PageNumber.TOTAL_PAGES : PageNumber.CURRENT],
+          }),
+        );
+      } else {
+        // A real Word field with its current value; Word recalculates it.
+        runs.push(
+          new SimpleField(
+            String(node.attrs?.instr || defaultInstruction(kind as FieldKind) || ""),
+            String(node.attrs?.text ?? ""),
+          ),
+        );
+      }
     } else if (node.type === "encryptedFile" || node.type === "ooxmlImage") {
       const image = await bandImageRun(node.attrs ?? {}, maxWidthPx);
       if (image) runs.push(image);
@@ -1161,7 +1411,7 @@ async function bandBlocks(
         const cells = node.content ?? [];
         if (cells.every(isSimpleCell)) {
           // One line: left, then a center tab stop, then a right tab stop.
-          const children: (TextRun | ImageRun)[] = [];
+          const children: ParagraphChild[] = [];
           for (const [index, cell] of cells.entries()) {
             if (index > 0) children.push(new TextRun({ children: [new Tab()] }));
             children.push(...(await bandRuns(cell.content?.[0]?.content, base, maxWidthPx)));
@@ -1259,12 +1509,18 @@ async function docxBands(
   kind: "header" | "footer",
   base: RunOptions,
   textWidthTwips: number,
+  fields: { title?: string; author?: string },
 ): Promise<Partial<Record<BandVariant, Header | Footer>> | undefined> {
   if (!set) return undefined;
   const result: Partial<Record<BandVariant, Header | Footer>> = {};
   for (const variant of ["default", "first", "even"] as const) {
     if (!(variant in set)) continue;
-    const children = await bandBlocks(set[variant]?.content, base, textWidthTwips);
+    const band = set[variant];
+    const children = await bandBlocks(
+      band ? withFieldValues(band, { pageIndex: 0, pageCount: 1, ...fields }).content : undefined,
+      base,
+      textWidthTwips,
+    );
     // An enabled-but-empty variant still needs a part (a blank first page).
     const content = children.length > 0 ? children : [new Paragraph({})];
     result[variant] = kind === "header" ? new Header({ children: content }) : new Footer({ children: content });
@@ -1289,10 +1545,8 @@ export async function exportAsDocx(
     .toLowerCase();
   const name = filename ?? (derived || "untitled");
   const layout = normalizePageLayout(layoutInput ?? DEFAULT_PAGE_LAYOUT);
-  // docx swaps width/height itself when orientation is landscape, so always
-  // give it the portrait (base) dimensions plus the orientation flag.
-  const dimensions = getPageDimensions({ ...layout, orientation: "portrait" });
-  const { margins } = layout;
+  // (docx swaps width/height itself when orientation is landscape, so each
+  // section gets its portrait dimensions plus the orientation flag.)
 
   try {
     // Pass the raw editor HTML directly to htmlToDocxParagraphs.
@@ -1301,54 +1555,81 @@ export async function exportAsDocx(
     // sibling images when multiple <encrypted-file> tags share the same parent.
     // htmlToDocxParagraphs handles <encrypted-file> tags natively by fetching,
     // decrypting, and creating ImageRun objects from the raw binary data.
-    const paragraphs = await htmlToDocxParagraphs(
-      flattenPageSheetsForExport(html),
-      layout,
-    );
-
-    const textWidthTwips = convertInchesToTwip(
-      getPageDimensions(layout).widthIn - margins.left - margins.right,
-    );
-    const bandBase: RunOptions = {
-      size: Math.max(12, Math.round(layout.fontSizePt * 2 * 0.75)),
-      color: "666666",
-    };
-    const headers = await docxBands(bands?.header, "header", bandBase, textWidthTwips);
-    const footers = await docxBands(bands?.footer, "footer", bandBase, textWidthTwips);
-    const titlePage = !!(headers?.first || footers?.first);
-    const evenAndOdd = !!(headers?.even || footers?.even);
+    // One Word section per document section: its own page setup, and its
+    // own headers/footers only when it has them (otherwise Word links them
+    // to the previous section, like "Link to previous").
+    const flattened = flattenPageSheetsForExport(html);
+    const parts: { html: string; setup: SectionSetup | null }[] = [{ html: "", setup: null }];
+    {
+      const parsed = new DOMParser().parseFromString(`<body>${flattened}</body>`, "text/html");
+      for (const node of Array.from(parsed.body.childNodes)) {
+        if (node instanceof Element && node.hasAttribute("data-page-break") && node.hasAttribute("data-section")) {
+          let setup: SectionSetup = {};
+          try {
+            setup = JSON.parse(node.getAttribute("data-section") || "{}");
+          } catch {
+            setup = {};
+          }
+          parts.push({ html: "", setup });
+          continue;
+        }
+        parts[parts.length - 1].html +=
+          node instanceof Element ? node.outerHTML : escapeHtml(node.textContent ?? "");
+      }
+    }
+    const setups = parts.map((part) => part.setup);
+    const fields = { title: options.title, author: options.author };
+    let evenAndOdd = false;
+    const sections = [];
+    for (const [index, part] of parts.entries()) {
+      const sectionLayoutValue = sectionLayout(layout, setups, index);
+      const sectionDims = getPageDimensions({ ...sectionLayoutValue, orientation: "portrait" });
+      const m = sectionLayoutValue.margins;
+      const textWidthTwips = convertInchesToTwip(
+        getPageDimensions(sectionLayoutValue).widthIn - m.left - m.right,
+      );
+      const bandBase: RunOptions = {
+        size: Math.max(12, Math.round(layout.fontSizePt * 2 * 0.75)),
+        color: "666666",
+      };
+      const own = bands?.[index];
+      const headers = await docxBands(own?.header, "header", bandBase, textWidthTwips, fields);
+      const footers = await docxBands(own?.footer, "footer", bandBase, textWidthTwips, fields);
+      const shownHeader = resolveBand(bands ?? [], "header", index).set;
+      const shownFooter = resolveBand(bands ?? [], "footer", index).set;
+      evenAndOdd ||= "even" in shownHeader || "even" in shownFooter;
+      sections.push({
+        properties: {
+          titlePage: "first" in shownHeader || "first" in shownFooter,
+          page: {
+            size: {
+              width: convertInchesToTwip(sectionDims.widthIn),
+              height: convertInchesToTwip(sectionDims.heightIn),
+              orientation:
+                sectionLayoutValue.orientation === "landscape"
+                  ? PageOrientation.LANDSCAPE
+                  : PageOrientation.PORTRAIT,
+            },
+            margin: {
+              top: convertInchesToTwip(m.top),
+              right: convertInchesToTwip(m.right),
+              bottom: convertInchesToTwip(m.bottom),
+              left: convertInchesToTwip(m.left),
+              header: convertInchesToTwip(0.3),
+              footer: convertInchesToTwip(0.3),
+            },
+          },
+        },
+        headers: headers as { default?: Header; first?: Header; even?: Header } | undefined,
+        footers: footers as { default?: Footer; first?: Footer; even?: Footer } | undefined,
+        children: await htmlToDocxParagraphs(part.html, layout),
+      });
+    }
 
     // Create and pack OOXML document
     const doc = new Document({
       evenAndOddHeaderAndFooters: evenAndOdd,
-      sections: [
-        {
-          properties: {
-            titlePage,
-            page: {
-              size: {
-                width: convertInchesToTwip(dimensions.widthIn),
-                height: convertInchesToTwip(dimensions.heightIn),
-                orientation:
-                  layout.orientation === "landscape"
-                    ? PageOrientation.LANDSCAPE
-                    : PageOrientation.PORTRAIT,
-              },
-              margin: {
-                top: convertInchesToTwip(margins.top),
-                right: convertInchesToTwip(margins.right),
-                bottom: convertInchesToTwip(margins.bottom),
-                left: convertInchesToTwip(margins.left),
-                header: convertInchesToTwip(0.3),
-                footer: convertInchesToTwip(0.3),
-              },
-            },
-          },
-          headers: headers as { default?: Header; first?: Header; even?: Header } | undefined,
-          footers: footers as { default?: Footer; first?: Footer; even?: Footer } | undefined,
-          children: paragraphs,
-        },
-      ],
+      sections,
     });
 
     const blob = await Packer.toBlob(doc);

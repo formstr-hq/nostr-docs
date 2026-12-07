@@ -4,6 +4,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
 import { EditorContent, useEditorState } from "@tiptap/react";
+import { pageSections, sectionLayout, type SectionSetup } from "../../lib/sections";
 import type { Editor } from "@tiptap/react";
 import EditIcon from "@mui/icons-material/Edit";
 import AddIcon from "@mui/icons-material/Add";
@@ -111,11 +112,6 @@ const markdownSxBase = {
   },
 };
 
-// Custom component map for ReactMarkdown — handles custom HTML elements that
-// tiptap-markdown serializes into the document markdown.
-// Cast to any: react-markdown's Components type only covers known HTML tags,
-// but rehype-raw passes custom elements through as-is.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 /** Split the Markdown projection on explicit page-break nodes so preview page
  * view renders actual page sheets instead of one continuous canvas. */
 function splitPreviewPages(value: string): string[] {
@@ -125,6 +121,45 @@ function splitPreviewPages(value: string): string[] {
   return parts.length > 0 ? parts : [value];
 }
 
+/** Section settings each preview page starts with (from the page breaks). */
+function previewSectionStarts(value: string): (SectionSetup | null)[] {
+  const starts: (SectionSetup | null)[] = [null];
+  const breaks = value.matchAll(
+    /<div([^>]*\bdata-page-break\b[^>]*)>\s*<\/div>|<hr([^>]*\bdata-page-break\b[^>]*)\/?>/gi,
+  );
+  for (const match of breaks) {
+    const attrs = match[1] ?? match[2] ?? "";
+    const raw = attrs.match(/\bdata-section="([^"]*)"/)?.[1];
+    if (raw == null) {
+      starts.push(null);
+      continue;
+    }
+    try {
+      starts.push(JSON.parse(raw.replace(/&quot;/g, '"').replace(/&amp;/g, "&") || "{}"));
+    } catch {
+      starts.push({});
+    }
+  }
+  return starts;
+}
+
+/** Page sheet props for each preview page: section, numbering, page setup. */
+function previewPageProps(value: string, layout: PageLayout) {
+  const { pages, setups, sectionPageCounts } = pageSections(previewSectionStarts(value));
+  return pages.map((page) => ({
+    layout: sectionLayout(layout, setups, page.sectionIndex),
+    pageIndex: page.pageIndex,
+    sectionIndex: page.sectionIndex,
+    firstInSection: page.firstInSection,
+    sectionPageCount: sectionPageCounts[page.sectionIndex],
+  }));
+}
+
+// Custom component map for ReactMarkdown — handles custom HTML elements that
+// tiptap-markdown serializes into the document markdown.
+// Cast to any: react-markdown's Components type only covers known HTML tags,
+// but rehype-raw passes custom elements through as-is.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const markdownComponents: any = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   table: ({ children, ...props }: any) => (
@@ -263,8 +298,8 @@ export function DocEditorSurface({
                 // the old subtree wholesale and mount fresh nodes instead.
                 <DocumentPage
                   key={`${index}-${value}`}
-                  layout={layout}
                   viewMode={viewMode}
+                  {...previewPageProps(value, layout)[index]}
                 >
                   {page ? (
                     <ReactMarkdown
@@ -351,8 +386,8 @@ export function DocEditorSurface({
             splitPreviewPages(value).map((page, index) => (
               <DocumentPage
                 key={`${index}-${value}`}
-                layout={layout}
                 viewMode={viewMode}
+                {...previewPageProps(value, layout)[index]}
               >
                 {page ? (
                   <ReactMarkdown
@@ -383,6 +418,9 @@ export function DocEditorSurface({
   const handleEditorClick = (e: React.MouseEvent) => {
     // Header/footer bands have their own editors; don't pull focus to the body.
     if ((e.target as Element).closest?.("[data-header-footer]")) return;
+    // React bubbles clicks from portals (menus, popovers opened inside the
+    // page) through here; only clicks on the page itself focus the body.
+    if (!e.currentTarget.contains(e.target as Node)) return;
     const handled = handleHighlightClick(e);
     editor?.commands.focus();
     if (!handled && isMobile && showComments) onCloseComments();

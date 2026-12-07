@@ -14,6 +14,7 @@ import {
   type BandKind,
   type BandVariant,
   type DocBands,
+  type SectionBands,
 } from "../../../lib/headerFooterDoc";
 
 /**
@@ -32,6 +33,13 @@ function bandNode(name: string, tag: string) {
 
     addAttributes() {
       return {
+        /** Section the band belongs to (0 = first; see lib/sections). */
+        section: {
+          default: 0,
+          parseHTML: (element: HTMLElement) => Number(element.getAttribute("data-band-section")) || 0,
+          renderHTML: (attributes: { section?: number }) =>
+            attributes.section ? { "data-band-section": String(attributes.section) } : {},
+        },
         variant: {
           default: "default",
           parseHTML: (element: HTMLElement) =>
@@ -114,11 +122,17 @@ function variantOf(node: ProseMirrorNode): BandVariant {
   return (node.attrs.variant as BandVariant) ?? "default";
 }
 
-/** Every band variant in an editor doc (cheap: top level and pages only). */
-export function bandsFromEditorDoc(doc: ProseMirrorNode): DocBands {
-  const bands: DocBands = { header: {}, footer: {} };
+function sectionOf(node: ProseMirrorNode): number {
+  return Number(node.attrs.section) || 0;
+}
+
+/** Every band variant per section in an editor doc (top level and pages). */
+export function bandsFromEditorDoc(doc: ProseMirrorNode): SectionBands {
+  const sections: SectionBands = [];
   for (const kind of ["header", "footer"] as const) {
     for (const { node } of findBands(doc, bandNodeType(kind))) {
+      const section = sectionOf(node);
+      const bands: DocBands = (sections[section] ??= { header: {}, footer: {} });
       const variant = variantOf(node);
       if (!(variant in bands[kind])) {
         bands[kind][variant] = (node.attrs.content as JSONContent | null) ?? {
@@ -128,7 +142,16 @@ export function bandsFromEditorDoc(doc: ProseMirrorNode): DocBands {
       }
     }
   }
-  return bands;
+  return Array.from(sections, (entry) => entry ?? { header: {}, footer: {} });
+}
+
+/** Section settings of each page sheet (null = continues the section). */
+export function pageSectionStarts(doc: ProseMirrorNode): (unknown | null)[] {
+  const starts: (unknown | null)[] = [];
+  doc.forEach((child) => {
+    if (child.type.name === "page") starts.push(child.attrs.section ?? null);
+  });
+  return starts.length > 0 ? starts : [null];
 }
 
 /** Number of page sheets (1 when the doc is not split into pages). */
@@ -174,24 +197,25 @@ function keepBands(
   let tr: Transaction | null = null;
   for (const band of ["header", "footer"] as const) {
     const type = bandNodeType(band);
-    for (const variant of BAND_VARIANTS) {
-      const doc = tr ? tr.doc : newState.doc;
-      const found = findBands(doc, type).filter((f) => variantOf(f.node) === variant);
-      const previous = findBands(oldState.doc, type).filter(
-        (f) => variantOf(f.node) === variant,
-      );
-      const lost = !allowRemoval && found.length === 0 && previous.length > 0;
-      if (!lost && found.length <= 1) continue;
+    const sections = new Set(
+      [...findBands(oldState.doc, type), ...findBands(newState.doc, type)].map((f) => sectionOf(f.node)),
+    );
+    for (const section of sections) {
+      for (const variant of BAND_VARIANTS) {
+        const match = (f: Found) => variantOf(f.node) === variant && sectionOf(f.node) === section;
+        const doc = tr ? tr.doc : newState.doc;
+        const found = findBands(doc, type).filter(match);
+        const previous = findBands(oldState.doc, type).filter(match);
+        const lost = !allowRemoval && found.length === 0 && previous.length > 0;
+        if (!lost && found.length <= 1) continue;
 
-      const content = (found[0] ?? previous[0]).node.attrs.content ?? null;
-      tr = tr ?? newState.tr;
-      for (const { node, pos } of [...found].reverse()) {
-        tr.delete(pos, pos + node.nodeSize);
+        const attrs = (found[0] ?? previous[0]).node.attrs;
+        tr = tr ?? newState.tr;
+        for (const { node, pos } of [...found].reverse()) {
+          tr.delete(pos, pos + node.nodeSize);
+        }
+        tr.insert(insertPos(tr.doc, band), newState.schema.nodes[type].create(attrs));
       }
-      tr.insert(
-        insertPos(tr.doc, band),
-        newState.schema.nodes[type].create({ variant, content }),
-      );
     }
   }
   if (tr) tr.setMeta("addToHistory", false);
@@ -202,9 +226,14 @@ declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     pageHeaderFooter: {
       /** Set a band variant's content, creating the variant if needed. */
-      setBand: (band: BandKind, variant: BandVariant, content: JSONContent) => ReturnType;
+      setBand: (
+        band: BandKind,
+        variant: BandVariant,
+        content: JSONContent,
+        section?: number,
+      ) => ReturnType;
       /** Remove a band variant (e.g. turn off "different first page"). */
-      removeBand: (band: BandKind, variant: BandVariant) => ReturnType;
+      removeBand: (band: BandKind, variant: BandVariant, section?: number) => ReturnType;
     };
   }
 }
@@ -219,11 +248,11 @@ export const PageHeaderFooter = Extension.create({
   addCommands() {
     return {
       setBand:
-        (band, variant, content) =>
+        (band, variant, content, section = 0) =>
         ({ state, tr, dispatch }) => {
           const type = bandNodeType(band);
           const existing = findBands(tr.doc, type).find(
-            (f) => variantOf(f.node) === variant,
+            (f) => variantOf(f.node) === variant && sectionOf(f.node) === section,
           );
           if (dispatch) {
             if (existing) {
@@ -235,17 +264,17 @@ export const PageHeaderFooter = Extension.create({
             } else {
               tr.insert(
                 insertPos(tr.doc, band),
-                state.schema.nodes[type].create({ variant, content }),
+                state.schema.nodes[type].create({ variant, content, section }),
               );
             }
           }
           return true;
         },
       removeBand:
-        (band, variant) =>
+        (band, variant, section = 0) =>
         ({ tr, dispatch }) => {
           const found = findBands(tr.doc, bandNodeType(band)).filter(
-            (f) => variantOf(f.node) === variant,
+            (f) => variantOf(f.node) === variant && sectionOf(f.node) === section,
           );
           if (found.length === 0) return false;
           if (dispatch) {

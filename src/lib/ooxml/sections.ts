@@ -108,7 +108,28 @@ function parseSection(documentXml: string): OoxmlSection | null {
     descendants(body, "sectPr").at(-1) ??
     null;
   if (!sectPr) return null;
+  return sectionFromElement(sectPr);
+}
 
+/**
+ * Every section's properties in document order: the sectPr ending each
+ * section (in its last paragraph), then the body's final sectPr.
+ */
+export function allSectionElements(documentXml: string): Element[] {
+  const root = parseXml(documentXml).documentElement;
+  const body = root ? firstElement(root, "body") : null;
+  if (!body) return [];
+  const inParagraphs = elements(body, "p").flatMap((paragraph) => {
+    const pPr = firstElement(paragraph, "pPr");
+    const sectPr = pPr ? firstElement(pPr, "sectPr") : null;
+    return sectPr ? [sectPr] : [];
+  });
+  const final = elements(body, "sectPr").at(-1);
+  return final ? [...inParagraphs, final] : inParagraphs;
+}
+
+/** Page geometry and header/footer references of one sectPr. */
+export function sectionFromElement(sectPr: Element): OoxmlSection {
   const pgSz = firstElement(sectPr, "pgSz");
   const pgMar = firstElement(sectPr, "pgMar");
   const headers = elements(sectPr, "headerReference").map((element) => ({

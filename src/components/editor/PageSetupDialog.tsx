@@ -59,21 +59,32 @@ const WEIGHT_OPTIONS = [
   { value: 800, label: "Extra bold" },
 ];
 
+export type PageSetupScope = "document" | "section";
+
 export function PageSetupDialog({
   open,
   layout,
+  sections,
   onClose,
   onSave,
 }: {
   open: boolean;
+  /** The layout of the section being set up (the document's when one). */
   layout: PageLayout;
+  /** With several sections: how many, and which one the cursor is in. */
+  sections?: { count: number; current: number };
   onClose: () => void;
-  onSave: (layout: PageLayout) => void;
+  onSave: (layout: PageLayout, scope: PageSetupScope) => void;
 }) {
   const [draft, setDraft] = useState<PageLayout>(layout);
+  const multiSection = !!sections && sections.count > 1;
+  const [scope, setScope] = useState<PageSetupScope>("section");
 
   useEffect(() => {
-    if (open) setDraft(normalizePageLayout(layout));
+    if (open) {
+      setDraft(normalizePageLayout(layout));
+      setScope("section");
+    }
   }, [open, layout]);
 
   const setMargin = (key: PageMargin, raw: string) => {
@@ -101,6 +112,22 @@ export function PageSetupDialog({
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
       <DialogTitle sx={{ fontWeight: 700 }}>Page setup</DialogTitle>
       <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        {multiSection && (
+          <Box sx={{ pt: 1 }}>
+            <TextField
+              select
+              size="small"
+              fullWidth
+              label="Apply page size, orientation and margins to"
+              value={scope}
+              onChange={(event) => setScope(event.target.value as PageSetupScope)}
+              helperText="Fonts and text styles always apply to the whole document."
+            >
+              <MenuItem value="section">This section (section {sections!.current + 1})</MenuItem>
+              <MenuItem value="document">Whole document</MenuItem>
+            </TextField>
+          </Box>
+        )}
         {/* MUI zeroes DialogContent's top padding after a title, which clips
             the floating labels of the first row; pad the row itself instead. */}
         <Box>
@@ -361,7 +388,7 @@ export function PageSetupDialog({
         <Button
           variant="contained"
           color="secondary"
-          onClick={() => onSave(normalizePageLayout(draft))}
+          onClick={() => onSave(normalizePageLayout(draft), multiSection ? scope : "document")}
         >
           Apply
         </Button>

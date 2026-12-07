@@ -5,11 +5,67 @@ import {
   descendants,
   elements,
   firstElement,
+  innerXml,
   isElement,
+  outerXml,
   parseXml,
   wAttr,
 } from "./xml";
 import type { BandKind, BandVariant } from "../headerFooterDoc";
+import { fieldKindForInstruction } from "../fields";
+import { allSectionElements } from "./sections";
+import {
+  EMU_PER_PX,
+  type FloatRelativeH,
+  type FloatRelativeV,
+  type FloatWrap,
+  type ImageFloat,
+} from "../imageFloat";
+
+/** Float settings of an anchored drawing (`wp:anchor`). */
+function floatFromAnchor(anchor: Element): ImageFloat {
+  const axis = (name: "positionH" | "positionV") => {
+    const element = descendants(anchor, name, null)[0];
+    const offset = element ? descendants(element, "posOffset", null)[0]?.textContent : null;
+    const align = element ? descendants(element, "align", null)[0]?.textContent?.trim() : undefined;
+    return {
+      relativeFrom: element?.getAttribute("relativeFrom") ?? null,
+      offset:
+        offset != null && Number.isFinite(Number(offset))
+          ? Math.round(Number(offset) / EMU_PER_PX)
+          : undefined,
+      align: align || undefined,
+    };
+  };
+  const h = axis("positionH");
+  const v = axis("positionV");
+  const relH: FloatRelativeH =
+    h.relativeFrom === "page" ? "page"
+      : /margin/i.test(h.relativeFrom ?? "") ? "margin"
+        : h.relativeFrom === "character" ? "character"
+          : "column";
+  const relV: FloatRelativeV =
+    v.relativeFrom === "page" ? "page"
+      : /margin/i.test(v.relativeFrom ?? "") ? "margin"
+        : v.relativeFrom === "line" ? "line"
+          : "paragraph";
+  const wrapTag = ["wrapSquare", "wrapTight", "wrapThrough", "wrapTopAndBottom"].find(
+    (tag) => descendants(anchor, tag, null).length > 0,
+  );
+  const wrap: FloatWrap =
+    wrapTag === "wrapSquare" ? "square"
+      : wrapTag === "wrapTight" || wrapTag === "wrapThrough" ? "tight"
+        : wrapTag === "wrapTopAndBottom" ? "topAndBottom"
+          : "none";
+  const alignH = h.align === "center" || h.align === "right" ? h.align : h.align ? "left" : undefined;
+  const alignV = v.align === "center" || v.align === "bottom" ? v.align : v.align ? "top" : undefined;
+  return {
+    h: { relative: relH, ...(h.offset != null ? { offset: h.offset } : {}), ...(alignH ? { align: alignH } : {}) },
+    v: { relative: relV, ...(v.offset != null ? { offset: v.offset } : {}), ...(alignV ? { align: alignV } : {}) },
+    wrap,
+    ...(anchor.getAttribute("behindDoc") === "1" ? { behind: true } : {}),
+  };
+}
 
 /**
  * DOCX header/footer parts <-> rich band docs.
@@ -27,6 +83,8 @@ export const R_NS =
 export interface ImportedBand {
   kind: BandKind;
   variant: BandVariant;
+  /** Section index (0 = first; see lib/sections). */
+  section: number;
   partName: string;
   content: JSONContent;
   /** Fingerprint of `content` at import, to detect edits on export. */
@@ -47,13 +105,51 @@ const STORAGE_KEYS = new Set([
   "size",
   "mimeType",
   "filename",
+  // Source bookkeeping, not content.
+  "ooxml",
+  "xml",
 ]);
 
-/** A stable fingerprint of a band, ignoring where its images are stored. */
-export function bandFingerprint(content: JSONContent | undefined): string {
-  const json = JSON.stringify(content ?? null, (key, value) =>
-    STORAGE_KEYS.has(key) ? undefined : value,
-  );
+/** Attribute values the editor fills in by default (absent at import). */
+function isDefaultAttr(key: string, value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (key === "indent" && value === 0) return true;
+  if ((key === "colspan" || key === "rowspan") && value === 1) return true;
+  if (key === "target" && value === "_blank") return true;
+  if (key === "rel" && value === "noopener noreferrer nofollow") return true;
+  return false;
+}
+
+/** JSON with storage keys and editor defaults removed, keys sorted. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    if (STORAGE_KEYS.has(key)) continue;
+    let child = (value as Record<string, unknown>)[key];
+    if (key === "attrs" && child && typeof child === "object") {
+      const attrs = Object.fromEntries(
+        Object.entries(child as Record<string, unknown>).filter(
+          ([name, attr]) => !STORAGE_KEYS.has(name) && !isDefaultAttr(name, attr),
+        ),
+      );
+      if (Object.keys(attrs).length === 0) continue;
+      child = attrs;
+    }
+    if (key === "marks" && Array.isArray(child) && child.length === 0) continue;
+    out[key] = canonical(child);
+  }
+  return out;
+}
+
+/**
+ * A stable fingerprint of band content: ignores where images are stored,
+ * source bookkeeping and the defaults the editor adds, so a band (or block)
+ * that went through the editor unchanged still matches its import.
+ */
+export function bandFingerprint(content: unknown): string {
+  const json = JSON.stringify(canonical(content ?? null));
   // FNV-1a, 32-bit.
   let hash = 0x811c9dc5;
   for (let i = 0; i < json.length; i += 1) {
@@ -153,16 +249,24 @@ type Item =
   | { kind: "tab" }
   | { kind: "image"; node: JSONContent };
 
-function fieldKind(instruction: string): "page" | "pages" | null {
-  const name = instruction.trim().split(/\s+/)[0]?.toUpperCase();
-  if (name === "PAGE") return "page";
-  if (name === "NUMPAGES" || name === "SECTIONPAGES") return "pages";
-  return null;
+/** `HYPERLINK "https://…"` → the URL (external links only). */
+function hyperlinkTarget(instruction: string): string | null {
+  const match = instruction.match(/^\s*HYPERLINK\s+"([^"]+)"/i);
+  return match && /^(https?:|mailto:)/i.test(match[1]) ? match[1] : null;
+}
+
+function fieldNode(instruction: string, text: string, marks: Marks | undefined): JSONContent {
+  return {
+    type: "pageField",
+    attrs: { kind: fieldKindForInstruction(instruction), instr: instruction, text },
+    ...(marks ? { marks } : {}),
+  };
 }
 
 async function imageItem(
   drawing: Element,
   loadImage: ImageLoader,
+  run: Element,
 ): Promise<Item | null> {
   const blip =
     descendants(drawing, "blip", null)[0] ?? descendants(drawing, "imagedata", null)[0];
@@ -177,6 +281,7 @@ async function imageItem(
   const image = await loadImage(rid);
   if (!image) return null;
   const extent = descendants(drawing, "extent", null)[0];
+  const anchor = descendants(drawing, "anchor", null)[0];
   const cx = Number(extent?.getAttribute("cx"));
   const cy = Number(extent?.getAttribute("cy"));
   return {
@@ -189,11 +294,15 @@ async function imageItem(
         width: Number.isFinite(cx) && cx > 0 ? Math.round(cx / 9525) : null,
         height: Number.isFinite(cy) && cy > 0 ? Math.round(cy / 9525) : null,
         filename: "Header image",
+        // The original drawing run, re-emitted on export (keeps its anchor).
+        xml: outerXml(run),
+        ...(anchor ? { float: floatFromAnchor(anchor) } : {}),
       },
     },
   };
 }
 
+/** Walk a paragraph's content (runs, hyperlinks, fields, controls) into items. */
 /** Walk a paragraph's content (runs, hyperlinks, fields, controls) into items. */
 async function paragraphItems(
   paragraph: Element,
@@ -201,15 +310,27 @@ async function paragraphItems(
   links: Map<string, { target: string; external: boolean }>,
 ): Promise<Item[]> {
   const items: Item[] = [];
-  // Complex field state: begin -> instruction -> separate -> result -> end.
+  // Complex field: begin → instruction → separate → result → end. Most fields
+  // become a field node holding the instruction and the shown result; a
+  // HYPERLINK field's result stays text, linked.
   let fieldDepth = 0;
   let instruction = "";
   let inResult = false;
-  let resultIsField = false;
+  let resultText = "";
+  let resultLink: Marks[number] | null = null;
+  let fieldMarks: Marks | undefined;
 
   const pushText = (text: string, marks: Marks | undefined) => {
     if (!text) return;
     items.push({ kind: "inline", node: { type: "text", text, ...(marks ? { marks } : {}) } });
+  };
+  /** Text inside a field: dropped (instruction), linked, or captured. */
+  const fieldText = (text: string, marks: Marks | undefined): boolean => {
+    if (fieldDepth === 0) return false;
+    if (!inResult) return true;
+    if (resultLink) pushText(text, [...(marks ?? []), resultLink]);
+    else resultText += text;
+    return true;
   };
 
   const visitRun = async (run: Element, linkMark?: Marks[number]) => {
@@ -224,54 +345,50 @@ async function paragraphItems(
           const type = wAttr(child, "fldCharType");
           if (type === "begin") {
             fieldDepth += 1;
-            instruction = "";
-            inResult = false;
-            resultIsField = false;
-          } else if (type === "separate") {
-            inResult = true;
-            const kind = fieldKind(instruction);
-            resultIsField = !!kind;
-            if (kind) {
-              items.push({ kind: "inline", node: { type: "pageField", attrs: { kind }, ...(marks ? { marks } : {}) } });
+            if (fieldDepth === 1) {
+              instruction = "";
+              inResult = false;
+              resultText = "";
+              resultLink = null;
+              fieldMarks = marks;
             }
+          } else if (type === "separate" && fieldDepth === 1) {
+            inResult = true;
+            const href = hyperlinkTarget(instruction);
+            resultLink = href ? { type: "link", attrs: { href } } : null;
           } else if (type === "end") {
-            // A field with no result part still shows its value.
-            if (!inResult) {
-              const kind = fieldKind(instruction);
-              if (kind) {
-                items.push({ kind: "inline", node: { type: "pageField", attrs: { kind }, ...(marks ? { marks } : {}) } });
-              }
+            if (fieldDepth === 1 && !resultLink && instruction.trim()) {
+              items.push({ kind: "inline", node: fieldNode(instruction, resultText, fieldMarks) });
             }
             fieldDepth = Math.max(0, fieldDepth - 1);
-            inResult = false;
-            resultIsField = false;
+            if (fieldDepth === 0) {
+              inResult = false;
+              resultLink = null;
+            }
           }
           break;
         }
         case "instrText":
-          instruction += child.textContent ?? "";
+          if (fieldDepth === 1 && !inResult) instruction += child.textContent ?? "";
           break;
         case "t":
-          if (fieldDepth > 0 && (!inResult || resultIsField)) break;
-          pushText(child.textContent ?? "", marks);
+          if (!fieldText(child.textContent ?? "", marks)) pushText(child.textContent ?? "", marks);
           break;
         case "tab":
-          if (fieldDepth > 0 && (!inResult || resultIsField)) break;
-          items.push({ kind: "tab" });
+          if (!fieldText("\t", marks)) items.push({ kind: "tab" });
           break;
         case "br":
         case "cr":
-          if (fieldDepth > 0 && (!inResult || resultIsField)) break;
           if (wAttr(child, "type") === "page") break;
-          items.push({ kind: "inline", node: { type: "hardBreak" } });
+          if (!fieldText("\n", marks)) items.push({ kind: "inline", node: { type: "hardBreak" } });
           break;
         case "noBreakHyphen":
-          pushText("-", marks);
+          if (!fieldText("-", marks)) pushText("-", marks);
           break;
         case "drawing":
         case "pict":
         case "object": {
-          const image = await imageItem(child, loadImage);
+          const image = await imageItem(child, loadImage, run);
           if (image) items.push(image);
           break;
         }
@@ -296,13 +413,15 @@ async function paragraphItems(
           await visitRun(child, linkMark);
           break;
         case "fldSimple": {
-          const kind = fieldKind(wAttr(child, "instr") ?? "");
-          if (kind) {
+          const instr = wAttr(child, "instr") ?? "";
+          const href = hyperlinkTarget(instr);
+          if (href) {
+            await visit(child, { type: "link", attrs: { href } });
+          } else {
             const firstRun = firstElement(child, "r");
             const marks = runMarks(firstRun ? firstElement(firstRun, "rPr") : null);
-            items.push({ kind: "inline", node: { type: "pageField", attrs: { kind }, ...(marks ? { marks } : {}) } });
-          } else {
-            await visit(child, linkMark);
+            const text = descendants(child, "t").map((t) => t.textContent ?? "").join("");
+            items.push({ kind: "inline", node: fieldNode(instr, text, marks) });
           }
           break;
         }
@@ -426,6 +545,47 @@ async function tableNode(
   return rows.length > 0 ? { type: "table", content: rows } : null;
 }
 
+let groupCounter = 0;
+const W_DECLARATION =
+  / xmlns:w="http:\/\/schemas\.openxmlformats\.org\/wordprocessingml\/2006\/main"/g;
+
+/**
+ * Tag the blocks made from one source element (a paragraph can become a
+ * paragraph plus images, or a three-column row) with its original XML, its
+ * paragraph/run properties and a fingerprint. Unchanged groups are written
+ * back verbatim; edited ones keep the original properties.
+ */
+function withSource(
+  blocks: JSONContent[],
+  element: Element,
+  keepXml: boolean,
+): JSONContent[] {
+  if (blocks.length === 0) return blocks;
+  const group = `g${(groupCounter += 1).toString(36)}`;
+  const pPr = firstElement(element, "pPr");
+  const firstRun = descendants(element, "r")[0];
+  const rPr = firstRun ? firstElement(firstRun, "rPr") : null;
+  const tblPr = element.localName === "tbl" ? firstElement(element, "tblPr") : null;
+  const tblGrid = element.localName === "tbl" ? firstElement(element, "tblGrid") : null;
+  // Serialized fragments repeat the w: declaration on every element; the
+  // part root declares it.
+  const inner = (node: Element) => innerXml(node).replace(W_DECLARATION, "");
+  const leader = {
+    group,
+    // Blocks inside a table keep only their properties: the table's own XML
+    // already holds them (no duplicate copies in the stored event).
+    ...(keepXml ? { xml: outerXml(element), fp: bandFingerprint(blocks) } : {}),
+    ...(pPr ? { pPr: inner(pPr) } : {}),
+    ...(rPr ? { rPr: inner(rPr) } : {}),
+    ...(tblPr ? { tblPr: inner(tblPr) } : {}),
+    ...(tblGrid ? { tblGrid: inner(tblGrid) } : {}),
+  };
+  return blocks.map((block, index) => ({
+    ...block,
+    attrs: { ...(block.attrs ?? {}), ooxml: index === 0 ? leader : { group } },
+  }));
+}
+
 /** Blocks of a story container (header/footer root, table cell, sdtContent). */
 async function storyBlocks(
   container: Element,
@@ -439,10 +599,12 @@ async function storyBlocks(
     if (!child || !isElement(child)) continue;
     if (child.localName === "p") {
       const items = await paragraphItems(child, loadImage, links);
-      blocks.push(...paragraphBlocks(items, alignmentOf(child), allowRow));
+      blocks.push(
+        ...withSource(paragraphBlocks(items, alignmentOf(child), allowRow), child, allowRow),
+      );
     } else if (child.localName === "tbl") {
       const table = await tableNode(child, loadImage, links);
-      if (table) blocks.push(table);
+      if (table) blocks.push(...withSource([table], child, allowRow));
     } else if (child.localName === "sdt") {
       const content = firstElement(child, "sdtContent");
       if (content) blocks.push(...(await storyBlocks(content, loadImage, links, allowRow)));
@@ -502,44 +664,59 @@ export function finalSectPr(documentXml: string): Element | null {
 }
 
 /**
- * Every header/footer variant Word would show for the document's (last)
- * section: default, plus first-page (when titlePg) and even pages (when
- * evenAndOddHeaders).
+ * Every header/footer variant Word would show, per section. A section with
+ * no references of its own (and the same titlePg) is linked to the previous
+ * one and gets no bands; otherwise each variant it shows comes from its own
+ * part, the part it inherits from an earlier section, or is blank. Inherited
+ * and blank variants carry no source part, so untouched they stay
+ * reference-less (inherited) on export.
  */
 export async function importHeaderFooters(pkg: DocxPackage): Promise<ImportedBand[]> {
   const documentXml = await pkg.text("word/document.xml");
-  const sectPr = finalSectPr(documentXml);
-  if (!sectPr) return [];
-  const { titlePg, evenAndOdd } = await sectionBandFacts(pkg, sectPr);
+  const sectPrs = allSectionElements(documentXml);
+  if (sectPrs.length === 0) return [];
+  const { evenAndOdd } = await sectionBandFacts(pkg, null);
   const docRels = await readRelationships(pkg, "word/_rels/document.xml.rels");
   const bands: ImportedBand[] = [];
-  for (const kind of ["header", "footer"] as const) {
-    for (const ref of elements(sectPr, `${kind}Reference`)) {
-      const variant = (wAttr(ref, "type") ?? "default") as BandVariant;
-      if (variant === "first" && !titlePg) continue;
-      if (variant === "even" && !evenAndOdd) continue;
-      if (bands.some((band) => band.kind === kind && band.variant === variant)) continue;
-      const rel = docRels.get(relationshipId(ref));
-      const partName = rel ? resolveWordTarget(rel.target) : "";
-      if (!partName || !pkg.hasPart(partName)) continue;
-      const content = await bandFromPart(pkg, partName);
-      bands.push({
-        kind,
-        variant,
-        partName,
-        content,
-        fingerprint: bandFingerprint(content),
-      });
-    }
-    // With titlePg / evenAndOddHeaders on but no part for the variant, Word
-    // shows nothing there (not the default band): an empty variant.
-    for (const [variant, enabled] of [["first", titlePg], ["even", evenAndOdd]] as const) {
-      if (!enabled || bands.some((band) => band.kind === kind && band.variant === variant)) {
-        continue;
+  const effective: Record<BandKind, Partial<Record<BandVariant, string>>> = { header: {}, footer: {} };
+  let previousTitlePg = false;
+
+  for (const [section, sectPr] of sectPrs.entries()) {
+    const { titlePg } = await sectionBandFacts(pkg, sectPr);
+    for (const kind of ["header", "footer"] as const) {
+      const own: Partial<Record<BandVariant, string>> = {};
+      for (const ref of elements(sectPr, `${kind}Reference`)) {
+        const variant = (wAttr(ref, "type") ?? "default") as BandVariant;
+        const rel = docRels.get(relationshipId(ref));
+        const partName = rel ? resolveWordTarget(rel.target) : "";
+        if (partName && pkg.hasPart(partName) && !own[variant]) own[variant] = partName;
       }
-      const content: JSONContent = { type: "doc", content: [{ type: "paragraph" }] };
-      bands.push({ kind, variant, partName: "", content, fingerprint: bandFingerprint(content) });
+      Object.assign(effective[kind], own);
+      if (section > 0 && Object.keys(own).length === 0 && titlePg === previousTitlePg) continue;
+
+      const variants: BandVariant[] = [
+        "default",
+        ...(titlePg ? (["first"] as const) : []),
+        ...(evenAndOdd ? (["even"] as const) : []),
+      ];
+      for (const variant of variants) {
+        const partName = own[variant] ?? effective[kind][variant];
+        // No default part anywhere: no band (first/even still show blank).
+        if (!partName && variant === "default") continue;
+        const content: JSONContent = partName
+          ? await bandFromPart(pkg, partName)
+          : { type: "doc", content: [{ type: "paragraph" }] };
+        bands.push({
+          kind,
+          variant,
+          section,
+          partName: own[variant] ?? "",
+          content,
+          fingerprint: bandFingerprint(content),
+        });
+      }
     }
+    previousTitlePg = titlePg;
   }
   return bands;
 }

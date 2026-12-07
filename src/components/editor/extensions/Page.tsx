@@ -8,6 +8,7 @@ import {
 } from "@tiptap/react";
 import { DocumentPage } from "../DocumentPage";
 import type { PageLayout } from "../../../lib/docLayout";
+import { pageSections, sectionLayout } from "../../../lib/sections";
 
 type PageCanvasState = {
   layout: PageLayout;
@@ -28,23 +29,37 @@ export function PageCanvasProvider({
   );
 }
 
-/** 0-based index of this page among the doc's page sheets. */
-function pageIndexOf({ editor, getPos }: NodeViewProps): number {
+/**
+ * This page's position: page and section numbers, whether it starts its
+ * section, and its section's settings chain (for the page setup).
+ */
+function pagePlacement({ editor, getPos }: NodeViewProps) {
+  const starts: unknown[] = [];
+  let index = 0;
+  let pos: number | undefined;
   try {
-    const pos = getPos();
-    if (typeof pos !== "number") return 0;
-    let index = 0;
-    editor.state.doc.forEach((child, offset) => {
-      if (offset < pos && child.type.name === "page") index += 1;
-    });
-    return index;
+    const value = getPos();
+    pos = typeof value === "number" ? value : undefined;
   } catch {
-    return 0;
+    pos = undefined;
   }
+  editor.state.doc.forEach((child, offset) => {
+    if (child.type.name !== "page") return;
+    if (pos !== undefined && offset < pos) index += 1;
+    starts.push(child.attrs.section ?? null);
+  });
+  const { pages, setups, sectionPageCounts } = pageSections(starts.length > 0 ? starts : [null]);
+  const page = pages[Math.min(index, pages.length - 1)];
+  return {
+    ...page,
+    setups,
+    sectionPageCount: sectionPageCounts[page.sectionIndex],
+  };
 }
 
 function PageNodeView(props: NodeViewProps) {
   const canvas = useContext(PageCanvasContext);
+  const placement = pagePlacement(props);
   if (!canvas || canvas.layout.canvasType !== "page") {
     return (
       <NodeViewWrapper className="page-section">
@@ -55,9 +70,12 @@ function PageNodeView(props: NodeViewProps) {
   return (
     <NodeViewWrapper className="page-section">
       <DocumentPage
-        layout={canvas.layout}
+        layout={sectionLayout(canvas.layout, placement.setups, placement.sectionIndex)}
         viewMode={canvas.viewMode}
-        pageIndex={pageIndexOf(props)}
+        pageIndex={placement.pageIndex}
+        sectionIndex={placement.sectionIndex}
+        firstInSection={placement.firstInSection}
+        sectionPageCount={placement.sectionPageCount}
       >
         <NodeViewContent />
       </DocumentPage>
@@ -72,6 +90,29 @@ export const Page = Node.create({
   content: "block+",
   isolating: true,
   selectable: false,
+
+  addAttributes() {
+    return {
+      /**
+       * Set when a new Word-style section starts here: its page setup
+       * overrides ({ pageSize?, orientation?, margins? }, {} = same as before).
+       */
+      section: {
+        default: null,
+        parseHTML: (element: HTMLElement) => {
+          const raw = element.getAttribute("data-section");
+          if (raw == null) return null;
+          try {
+            return JSON.parse(raw || "{}");
+          } catch {
+            return {};
+          }
+        },
+        renderHTML: (attributes: { section?: unknown }) =>
+          attributes.section ? { "data-section": JSON.stringify(attributes.section) } : {},
+      },
+    };
+  },
 
   parseHTML() {
     return [{ tag: 'div[data-page-sheet="true"]' }];
@@ -107,12 +148,23 @@ export const Page = Node.create({
             closeBlock(node: unknown): void;
           },
           node: unknown,
-          parent: { childCount: number },
+          parent: {
+            childCount: number;
+            child(index: number): { type: { name: string }; attrs: { section?: unknown } };
+          },
           index: number,
         ) {
           state.renderContent(node);
-          if (index < parent.childCount - 1) {
-            state.write('<div data-page-break="true"></div>');
+          // Only between sheets (StarterKit's trailing paragraph may follow the
+          // last one).
+          const next = index < parent.childCount - 1 ? parent.child(index + 1) : null;
+          if (next?.type.name === "page") {
+            // A sheet starting a new section keeps its settings on the break.
+            const section = next.attrs.section;
+            const data = section
+              ? ` data-section="${JSON.stringify(section).replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`
+              : "";
+            state.write(`<div data-page-break="true"${data}></div>`);
           }
           state.closeBlock(node);
         },
@@ -132,9 +184,12 @@ export function wrapInPages(doc: JSONContent): JSONContent {
 
   const pages: JSONContent[] = [];
   let current: JSONContent[] = [];
+  // A section break's settings move onto the sheet that starts the section.
+  let section: unknown = null;
   const flush = () => {
     pages.push({
       type: "page",
+      ...(section ? { attrs: { section } } : {}),
       content:
         current.length > 0
           ? current
@@ -146,6 +201,7 @@ export function wrapInPages(doc: JSONContent): JSONContent {
   for (const node of content) {
     if (node.type === "pageBreak") {
       flush();
+      section = node.attrs?.section ?? null;
     } else {
       current.push(node);
     }
@@ -166,7 +222,10 @@ export function unwrapPages(doc: JSONContent): JSONContent {
       next.push(node);
       return;
     }
-    if (index > 0) next.push({ type: "pageBreak" });
+    if (index > 0) {
+      const section = node.attrs?.section;
+      next.push(section ? { type: "pageBreak", attrs: { section } } : { type: "pageBreak" });
+    }
     next.push(...(node.content ?? []));
   });
   return { ...doc, content: next };

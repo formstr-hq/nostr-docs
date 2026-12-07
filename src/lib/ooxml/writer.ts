@@ -7,6 +7,8 @@ import type {
   OoxmlTable,
 } from "./body";
 
+const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
 const HEADING_STYLE = /^(heading\s*[1-9]|title|subtitle)$/i;
 
 function colorFromNode(node: JSONContent): string | undefined {
@@ -58,7 +60,7 @@ function escapeAttr(value: string): string {
 }
 
 /** CT_RPr child order; Word rejects run properties that are out of order. */
-const RPR_ORDER = [
+export const RPR_ORDER = [
   "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike",
   "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid",
   "vanish", "webHidden", "color", "spacing", "w", "kern", "position", "sz",
@@ -68,7 +70,7 @@ const RPR_ORDER = [
 ];
 
 /** Split inner XML into its top-level elements. */
-function topLevelElements(xml: string): string[] {
+export function topLevelElements(xml: string): string[] {
   const elements: string[] = [];
   const tag = /<(\/?)([\w:.-]+)[^>]*?(\/?)>/g;
   let depth = 0;
@@ -83,7 +85,7 @@ function topLevelElements(xml: string): string[] {
   return elements;
 }
 
-function localName(element: string): string {
+export function localName(element: string): string {
   return element.match(/^<(?:[\w.-]+:)?([\w.-]+)/)?.[1] ?? "";
 }
 
@@ -327,6 +329,20 @@ export function applyRichDocumentToOoxml(
         } else {
           blocks.push(newTable(node));
         }
+        return;
+      }
+      case "pageBreak": {
+        const section = node.attrs?.section as { imported?: boolean } | null | undefined;
+        // An imported section break's sectPr paragraph is already in the body.
+        if (section?.imported) return;
+        blocks.push({
+          kind: "raw",
+          xml: section
+            ? // A new section: its sectPr (filled in per section on export)
+              // ends the section before the break.
+              `<w:p xmlns:w="${W}"><w:pPr><w:sectPr><w:pgSz/><w:pgMar/></w:sectPr></w:pPr></w:p>`
+            : `<w:p xmlns:w="${W}"><w:r><w:br w:type="page"/></w:r></w:p>`,
+        });
         return;
       }
       case "columns":

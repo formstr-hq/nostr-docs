@@ -8,9 +8,17 @@ import { parseDocumentXml, serializeDocumentXml } from "./ooxml/body";
 import { resolveImageBlocks } from "./ooxml/images";
 import { ooxmlToRichDocument } from "./ooxml/rich";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
-import { pageSetupToLayout, parsePageSetup, applyLayoutToSection } from "./ooxml/sections";
+import {
+  allSectionElements,
+  applyLayoutToSection,
+  pageSetupToLayout,
+  parsePageSetup,
+  sectionFromElement,
+} from "./ooxml/sections";
+import { sectionLayout, setupDiff, type SectionSetup } from "./sections";
 import { importHeaderFooters, type BandSource } from "./ooxml/headerFooter";
-import { writeBandsToPackage, type BandForExport } from "./ooxml/headerFooterWriter";
+import { writeSectionsToPackage, type BandForExport } from "./ooxml/headerFooterWriter";
+import type { OoxmlDocument } from "./ooxml/body";
 import { fetchEncryptedBytes } from "./encryptedBlob";
 import { dataUrlToBytes } from "./base64";
 import { PAGE_FOOTER, PAGE_HEADER, type BandVariant } from "./headerFooterDoc";
@@ -62,7 +70,22 @@ export async function docxToRichDocument(
   const documentXml = await pkg.text("word/document.xml");
   const parsed = parseDocumentXml(documentXml);
   await resolveImageBlocks(parsed, pkg);
-  const body = ooxmlToRichDocument(parsed);
+  // Sections: the first section's page setup is the document layout; later
+  // sections store what differs (see lib/sections).
+  const sectionLayouts = allSectionElements(documentXml).map((sectPr) =>
+    pageSetupToLayout(
+      { section: sectionFromElement(sectPr), headers: [], footers: [] },
+      { ...DEFAULT_PAGE_LAYOUT, canvasType: "page" },
+    ),
+  );
+  const setups: (SectionSetup | null)[] = [null];
+  for (let index = 1; index < sectionLayouts.length; index += 1) {
+    const previous = sectionLayout(sectionLayouts[0], setups, index - 1);
+    setups.push(setupDiff(previous, sectionLayouts[index]));
+  }
+  const body = ooxmlToRichDocument(parsed, {
+    sectionBreak: (index) => ({ ...(setups[index] ?? {}) }),
+  });
   // Headers/footers (every variant Word shows) are document content: band
   // nodes carrying their source part, so untouched ones export unchanged.
   const bands = await importHeaderFooters(pkg);
@@ -70,6 +93,7 @@ export async function docxToRichDocument(
     type: band.kind === "header" ? PAGE_HEADER : PAGE_FOOTER,
     attrs: {
       variant: band.variant,
+      section: band.section,
       content: band.content,
       source: { partName: band.partName, fingerprint: band.fingerprint },
     },
@@ -83,10 +107,12 @@ export async function docxToRichDocument(
     ],
   };
   const setup = await parsePageSetup(pkg);
-  const layout = pageSetupToLayout(setup, {
-    ...DEFAULT_PAGE_LAYOUT,
-    canvasType: "page",
-  });
+  const layout =
+    sectionLayouts[0] ??
+    pageSetupToLayout(setup, {
+      ...DEFAULT_PAGE_LAYOUT,
+      canvasType: "page",
+    });
 
   const rawBlocks = countRawBlocks(doc);
   const messages: string[] = [];
@@ -104,6 +130,16 @@ export async function docxToRichDocument(
   };
 }
 
+/** Section settings at each section start, in order ([0] = first section). */
+function sectionStartsOf(doc: JSONContent): (SectionSetup | null)[] {
+  const starts: (SectionSetup | null)[] = [null];
+  (doc.content ?? []).forEach((node, index) => {
+    if (node.type === "pageBreak" && node.attrs?.section) starts.push(node.attrs.section);
+    if (node.type === "page" && index > 0 && node.attrs?.section) starts.push(node.attrs.section);
+  });
+  return starts;
+}
+
 /** Header/footer band nodes of a rich doc (top level or inside pages). */
 function bandsForExport(doc: JSONContent): BandForExport[] {
   const bands: BandForExport[] = [];
@@ -116,10 +152,18 @@ function bandsForExport(doc: JSONContent): BandForExport[] {
       if (node.type !== PAGE_HEADER && node.type !== PAGE_FOOTER) continue;
       const kind = node.type === PAGE_HEADER ? "header" : "footer";
       const variant = (node.attrs?.variant as BandVariant) ?? "default";
-      if (bands.some((band) => band.kind === kind && band.variant === variant)) continue;
+      const section = Number(node.attrs?.section) || 0;
+      if (
+        bands.some(
+          (band) => band.kind === kind && band.variant === variant && (band.section ?? 0) === section,
+        )
+      ) {
+        continue;
+      }
       bands.push({
         kind,
         variant,
+        section: Number(node.attrs?.section) || 0,
         content: node.attrs?.content ?? { type: "doc", content: [{ type: "paragraph" }] },
         source: (node.attrs?.source as BandSource | null) ?? null,
       });
@@ -184,8 +228,19 @@ export async function richDocumentToDocxBlob(
   const pkg = await DocxPackage.load(base64ToBytes(packageBase64));
   const parsed = parseDocumentXml(await pkg.text("word/document.xml"));
   applyRichDocumentToOoxml(parsed, doc);
-  if (layout) applyLayoutToSection(parsed, layout);
-  await writeBandsToPackage(pkg, parsed, bandsForExport(doc), loadBandImage);
+  // Each section's page setup goes into the sectPr that ends it.
+  const starts = sectionStartsOf(doc);
+  await writeSectionsToPackage(pkg, parsed, {
+    bands: bandsForExport(doc),
+    loadImage: loadBandImage,
+    applyGeometry: layout
+      ? (sectPrXml, section) => {
+          const target: Pick<OoxmlDocument, "sectPrXml"> = { sectPrXml };
+          applyLayoutToSection(target as OoxmlDocument, sectionLayout(layout, starts, section));
+          return target.sectPrXml ?? sectPrXml;
+        }
+      : undefined,
+  });
   pkg.setText("word/document.xml", serializeDocumentXml(parsed));
   const bytes = await pkg.save();
   const buffer = bytes.buffer.slice(

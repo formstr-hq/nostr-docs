@@ -63,14 +63,22 @@ import {
   PageHeaderFooter,
   bandsFromEditorDoc,
   pageCountOf,
+  pageSectionStarts,
 } from "./extensions/PageHeaderFooter";
+import {
+  pageSections,
+  sectionLayout,
+  setupDiff,
+  type SectionSetup,
+} from "../../lib/sections";
 import { HeaderFooterEditingProvider } from "./HeaderFooterBand";
 import {
   bandDocFromSlots,
   emptyBandDoc,
+  resolveBand,
   type BandKind,
   type BandVariant,
-  type DocBands,
+  type SectionBands,
 } from "../../lib/headerFooterDoc";
 import {
   GhostTextSuggestion,
@@ -365,6 +373,7 @@ export function DocumentEditorController({
     docSharedAs,
     docTags,
     docLayouts,
+    docTitles,
     setDocLayout,
     moveDocMetadata,
   } = useDocMetadata();
@@ -1439,26 +1448,41 @@ Date: ${date} · Mood: ____
   }, [editor, initialBodyManifestKey, initialRawContent]);
 
   /* ── Header/footer: shown from the document, editable in place ─── */
+  // Values for title / author fields in headers and footers.
+  const bandFieldContext = {
+    title:
+      (selectedDocumentId ? docTitles.get(selectedDocumentId) : undefined) ||
+      heuristicTitle(md, 80) ||
+      "Untitled",
+    author: user?.name || "",
+  };
   const editorBands =
     useEditorState({
       editor,
       selector: ({ editor: e }) =>
         e
-          ? { bands: bandsFromEditorDoc(e.state.doc), pageCount: pageCountOf(e.state.doc) }
+          ? {
+              sections: bandsFromEditorDoc(e.state.doc),
+              pageCount: pageCountOf(e.state.doc),
+              starts: pageSectionStarts(e.state.doc),
+            }
           : null,
-    }) ?? { bands: { header: {}, footer: {} } as DocBands, pageCount: 1 };
-  // The document's bands; a layout may still carry plain-text slots
-  // (template, older layouts) until the first save moves them in.
-  const bands: DocBands = {
-    header: { ...editorBands.bands.header },
-    footer: { ...editorBands.bands.footer },
-  };
-  if (!("default" in bands.header) && layout.header) {
-    bands.header.default = bandDocFromSlots(layout.header);
+    }) ?? { sections: [] as SectionBands, pageCount: 1, starts: [null] as unknown[] };
+  // The document's bands per section; a layout may still carry plain-text
+  // slots (template, older layouts) until the first save moves them in.
+  const sectionBands: SectionBands = editorBands.sections.map((bands) => ({
+    header: { ...bands.header },
+    footer: { ...bands.footer },
+  }));
+  const firstSection = (sectionBands[0] ??= { header: {}, footer: {} });
+  if (!("default" in firstSection.header) && layout.header) {
+    firstSection.header.default = bandDocFromSlots(layout.header);
   }
-  if (!("default" in bands.footer) && layout.footer) {
-    bands.footer.default = bandDocFromSlots(layout.footer);
+  if (!("default" in firstSection.footer) && layout.footer) {
+    firstSection.footer.default = bandDocFromSlots(layout.footer);
   }
+  const sectionInfo = pageSections(editorBands.starts);
+  const sectionCount = sectionInfo.setups.length;
 
   // Clicking back into the body ends header/footer editing.
   useEffect(() => {
@@ -1471,35 +1495,61 @@ Date: ${date} · Mood: ____
   }, [editor]);
 
   const headerFooterEditing = {
-    bands,
+    sections: sectionBands,
+    sectionCount,
     pageCount: editorBands.pageCount,
+    fieldContext: bandFieldContext,
     // Content, not layout: anyone who can edit the body can edit them.
     // Markdown (legacy) pages have nowhere to store them.
     editable: isRichDocument && !isViewOnly && mode === "edit",
     activeKey: activeSlotKey,
     setActiveKey: setActiveSlotKey,
-    onChange: (band: BandKind, variant: BandVariant, doc: JSONContent) => {
-      editor?.commands.setBand(band, variant, doc);
+    onChange: (band: BandKind, variant: BandVariant, doc: JSONContent, section: number) => {
+      editor?.commands.setBand(band, variant, doc, section);
     },
-    setVariantEnabled: (variant: "first" | "even", enabled: boolean) => {
+    setVariantEnabled: (variant: "first" | "even", enabled: boolean, section: number) => {
       if (!editor) return;
-      // Like Word, the choice applies to the header and the footer together.
+      // Like Word, the choice applies to the header and the footer together,
+      // in the section that owns each (the section itself unless linked).
       let chain = editor.chain();
       for (const band of ["header", "footer"] as const) {
-        const present = variant in bands[band];
-        if (enabled && !present) chain = chain.setBand(band, variant, emptyBandDoc());
-        if (!enabled && present) chain = chain.removeBand(band, variant);
+        const { set, owner } = resolveBand(sectionBands, band, section);
+        const present = variant in set;
+        if (enabled && !present) chain = chain.setBand(band, variant, emptyBandDoc(), owner);
+        if (!enabled && present) chain = chain.removeBand(band, variant, owner);
       }
       chain.run();
     },
-    removeBand: (band: BandKind) => {
-      if (!editor) return;
+    setLinked: (band: BandKind, section: number, linked: boolean) => {
+      if (!editor || section === 0) return;
       let chain = editor.chain();
-      for (const variant of ["default", "first", "even"] as const) {
-        if (variant in editorBands.bands[band]) chain = chain.removeBand(band, variant);
+      const own = editorBands.sections[section]?.[band] ?? {};
+      if (linked) {
+        // Back to the previous section's band: drop this section's own.
+        for (const variant of Object.keys(own) as BandVariant[]) {
+          chain = chain.removeBand(band, variant, section);
+        }
+      } else {
+        // Unlinked: start from a copy of what the section showed.
+        const { set } = resolveBand(sectionBands, band, section - 1);
+        const variants = Object.keys(set) as BandVariant[];
+        for (const variant of variants.length > 0 ? variants : (["default"] as BandVariant[])) {
+          chain = chain.setBand(band, variant, set[variant] ?? emptyBandDoc(), section);
+        }
       }
       chain.run();
-      if (layout[band]) {
+    },
+    removeBand: (band: BandKind, section: number) => {
+      if (!editor) return;
+      const { owner } = resolveBand(sectionBands, band, section);
+      let chain = editor.chain();
+      for (const variant of ["default", "first", "even"] as const) {
+        if (variant in (editorBands.sections[owner]?.[band] ?? {})) {
+          chain = chain.removeBand(band, variant, owner);
+        }
+      }
+      chain.run();
+      if (owner === 0 && layout[band]) {
         const { [band]: _removed, ...rest } = layout;
         setLayout(rest as PageLayout);
       }
@@ -1507,6 +1557,82 @@ Date: ${date} · Mood: ____
     },
     setSlotEditor,
   };
+  /* ── Page setup per section ─────────────────────────────── */
+  const [setupSection, setSetupSection] = useState(0);
+  /** Section of the page holding the cursor. */
+  const cursorSection = () => {
+    if (!editor) return 0;
+    const { $from } = editor.state.selection;
+    for (let depth = $from.depth; depth > 0; depth -= 1) {
+      if ($from.node(depth).type.name !== "page") continue;
+      const pageIndex = $from.index(depth - 1);
+      return sectionInfo.pages[pageIndex]?.sectionIndex ?? 0;
+    }
+    // Continuous canvas: count section breaks before the cursor.
+    let section = 0;
+    editor.state.doc.nodesBetween(0, $from.pos, (node) => {
+      if (node.type.name === "pageBreak" && node.attrs.section) section += 1;
+      return node.type.name === "doc";
+    });
+    return section;
+  };
+  const openPageSetup = () => {
+    setSetupSection(Math.min(cursorSection(), sectionCount - 1));
+    setPageSetupOpen(true);
+  };
+  /** Set the page-setup overrides of section `index` (≥ 1). */
+  const setSectionStart = (
+    tr: import("@tiptap/pm/state").Transaction,
+    index: number,
+    setup: SectionSetup,
+  ) => {
+    let seen = 0;
+    tr.doc.forEach((node, offset) => {
+      const starts =
+        (node.type.name === "page" && node.attrs.section && offset > 0) ||
+        (node.type.name === "pageBreak" && node.attrs.section);
+      if (!starts) return;
+      seen += 1;
+      if (seen === index) tr.setNodeMarkup(offset, undefined, { ...node.attrs, section: setup });
+    });
+  };
+  const handleApplyPageSetup = (next: PageLayout, scope: "document" | "section") => {
+    const setups = sectionInfo.setups;
+    // Fonts and styles are document-wide; geometry follows the scope.
+    const geometry = (value: PageLayout) => ({
+      pageSize: value.pageSize,
+      orientation: value.orientation,
+      margins: value.margins,
+    });
+    const tr = editor?.state.tr;
+    let base: PageLayout = { ...next, ...geometry(layout) };
+    if (scope === "document" || sectionCount === 1) {
+      base = next;
+      for (let index = 1; index < sectionCount; index += 1) {
+        if (tr) setSectionStart(tr, index, {});
+      }
+    } else if (setupSection === 0) {
+      base = next;
+      // Keep the following section as it was (it would inherit the change).
+      if (tr && sectionCount > 1) {
+        setSectionStart(tr, 1, setupDiff(next, sectionLayout(layout, setups, 1)));
+      }
+    } else if (tr) {
+      const before = sectionLayout(base, setups, setupSection - 1);
+      setSectionStart(tr, setupSection, setupDiff(before, next));
+      if (setupSection + 1 < sectionCount) {
+        setSectionStart(
+          tr,
+          setupSection + 1,
+          setupDiff(next, sectionLayout(layout, setups, setupSection + 1)),
+        );
+      }
+    }
+    if (editor && tr?.docChanged) editor.view.dispatch(tr);
+    handleApplyLayout(base);
+    setPageSetupOpen(false);
+  };
+
   /** The editor the toolbar formats: the header/footer slot being edited, or the body. */
   const formattingEditor = slotEditor ?? editor;
 
@@ -2286,7 +2412,7 @@ Date: ${date} · Mood: ____
     // layouts) move into the document now that its content is loaded.
     let saveLayout = layout;
     if (writesRich && editor && (layout.header || layout.footer)) {
-      const present = bandsFromEditorDoc(editor.state.doc);
+      const present = bandsFromEditorDoc(editor.state.doc)[0] ?? { header: {}, footer: {} };
       let chain = editor.chain();
       if (layout.header && !("default" in present.header)) {
         chain = chain.setBand("header", "default", bandDocFromSlots(layout.header));
@@ -2452,7 +2578,7 @@ Date: ${date} · Mood: ____
   const handleExportHtml = () => {
     if (!editor) return;
     const html = editor.getHTML();
-    void exportAsHtml(html, getDocTitle(), layout, { bands });
+    void exportAsHtml(html, getDocTitle(), layout, { bands: sectionBands, ...bandFieldContext });
   };
 
   const handleExportPlainText = () => {
@@ -2461,7 +2587,7 @@ Date: ${date} · Mood: ____
 
   const handleExportPdf = () => {
     if (!editor) return;
-    void exportAsPdf(editor.getHTML(), getDocTitle(), layout, { bands });
+    void exportAsPdf(editor.getHTML(), getDocTitle(), layout, { bands: sectionBands, ...bandFieldContext });
   };
 
   const handleExportDoc = async () => {
@@ -2497,7 +2623,7 @@ Date: ${date} · Mood: ____
         console.warn("OOXML export failed; falling back to HTML->DOCX:", err);
       }
     }
-    void exportAsDocx(editor.getHTML(), getDocTitle(), layout, { bands });
+    void exportAsDocx(editor.getHTML(), getDocTitle(), layout, { bands: sectionBands, ...bandFieldContext });
   };
 
   const handleFormCreated = (naddr: string, nkeys?: string) => {
@@ -2733,7 +2859,7 @@ Date: ${date} · Mood: ____
               void textSuggest.updatePrefs({ ...textSuggest.prefs, enabled: next });
             }}
             onTextSuggestSettingsSaved={() => void textSuggest.reload()}
-            onOpenPageSetup={canEditLayout ? () => setPageSetupOpen(true) : undefined}
+            onOpenPageSetup={canEditLayout ? openPageSetup : undefined}
             canvasType={layout.canvasType}
             onToggleCanvas={
               canEditLayout
@@ -3094,9 +3220,10 @@ Date: ${date} · Mood: ____
 
       <PageSetupDialog
         open={pageSetupOpen}
-        layout={layout}
+        layout={sectionLayout(layout, sectionInfo.setups, setupSection)}
+        sections={{ count: sectionCount, current: setupSection }}
         onClose={() => setPageSetupOpen(false)}
-        onSave={handleApplyLayout}
+        onSave={handleApplyPageSetup}
       />
 
       <PublishArticleDialog

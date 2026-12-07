@@ -1,5 +1,6 @@
 import { useContext, createElement } from "react";
 import {
+  Extension,
   Node,
   generateHTML,
   mergeAttributes,
@@ -26,8 +27,15 @@ import { Indent } from "./extensions/Indent";
 import { EncryptedFileNode } from "./extensions/EncryptedFileNode";
 import { OoxmlImage } from "./extensions/OoxmlImage";
 import { BandPageContext } from "./bandContext";
+import {
+  FIELD_LABELS,
+  defaultInstruction,
+  fieldValue,
+  type FieldContext,
+  type FieldKind,
+} from "../../lib/fields";
 
-export type PageFieldKind = "page" | "pages";
+export type PageFieldKind = FieldKind;
 
 /** Three cells on one line, aligned left / center / right. */
 export const BandCell = Node.create({
@@ -56,21 +64,29 @@ export const BandRow = Node.create({
 });
 
 function PageFieldView({ node }: NodeViewProps) {
-  const { pageIndex, pageCount } = useContext(BandPageContext);
-  const kind = node.attrs.kind as PageFieldKind;
+  const context = useContext(BandPageContext);
+  const kind = node.attrs.kind as FieldKind;
+  const label =
+    kind === "other"
+      ? `Word field: ${String(node.attrs.instr ?? "").trim()}`
+      : FIELD_LABELS[kind];
   return createElement(
     NodeViewWrapper,
     {
       as: "span",
       "data-page-field": kind,
-      title: kind === "page" ? "Page number" : "Page count",
+      title: label,
       style: { fontVariantNumeric: "tabular-nums" },
     },
-    String(kind === "page" ? pageIndex + 1 : pageCount),
+    fieldValue(node.attrs, context) || "\u00a0",
   );
 }
 
-/** Page number / page count, filled in per page (and as Word fields). */
+/**
+ * A document field: page number / count, date, time, title, author (filled
+ * in live), or any other Word field (shows its last value). Keeps Word's
+ * instruction so DOCX export writes the same field back.
+ */
 export const PageField = Node.create({
   name: "pageField",
   group: "inline",
@@ -82,11 +98,20 @@ export const PageField = Node.create({
     return {
       kind: {
         default: "page",
-        parseHTML: (element: HTMLElement) =>
-          element.getAttribute("data-page-field") === "pages" ? "pages" : "page",
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-page-field") ?? "page",
         renderHTML: (attributes: { kind: PageFieldKind }) => ({
           "data-page-field": attributes.kind,
         }),
+      },
+      instr: {
+        default: null,
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-instr"),
+        renderHTML: (attributes: { instr?: string | null }) =>
+          attributes.instr ? { "data-instr": attributes.instr } : {},
+      },
+      text: {
+        default: null,
+        rendered: false,
       },
     };
   },
@@ -96,8 +121,8 @@ export const PageField = Node.create({
   },
 
   renderHTML({ node, HTMLAttributes }) {
-    // Exports replace the placeholder with each page's number.
-    return ["span", HTMLAttributes, node.attrs.kind === "pages" ? "##" : "#"];
+    // Exports fill `text` with the value for the page being rendered.
+    return ["span", HTMLAttributes, String(node.attrs.text ?? "")];
   },
 
   addNodeView() {
@@ -119,8 +144,31 @@ const PageFieldCommands = PageField.extend({
       insertPageField:
         (kind) =>
         ({ commands }) =>
-          commands.insertContent({ type: this.name, attrs: { kind } }),
+          commands.insertContent({
+            type: this.name,
+            attrs: { kind, instr: defaultInstruction(kind) },
+          }),
     };
+  },
+});
+
+/**
+ * Where an imported block came from (original Word XML, properties and a
+ * fingerprint), so DOCX export can write unchanged blocks back verbatim and
+ * keep the original formatting of edited ones. Never rendered; not copied
+ * when a paragraph is split.
+ */
+const BandSourceAttribute = Extension.create({
+  name: "bandSource",
+  addGlobalAttributes() {
+    return [
+      {
+        types: ["paragraph", "heading", "table", "bandRow", "ooxmlImage", "encryptedFile"],
+        attributes: {
+          ooxml: { default: null, rendered: false, keepOnSplit: false },
+        },
+      },
+    ];
   },
 });
 
@@ -149,6 +197,7 @@ export const headerFooterExtensions: Extensions = [
   BandRow,
   BandCell,
   PageFieldCommands,
+  BandSourceAttribute,
 ];
 
 /**
@@ -157,23 +206,37 @@ export const headerFooterExtensions: Extensions = [
  */
 export function bandHtml(
   doc: JSONContent | undefined,
-  pageIndex: number,
-  pageCount: number,
+  context: FieldContext,
+  options: { pageCounters?: boolean } = {},
 ): string {
   if (!doc) return "";
-  let html: string;
   try {
-    html = generateHTML(doc, headerFooterExtensions);
+    return generateHTML(withFieldValues(doc, context, options), headerFooterExtensions);
   } catch {
     return "";
   }
-  return html
-    .replace(
-      /(<span[^>]*data-page-field="pages"[^>]*>)##(<\/span>)/g,
-      `$1${pageCount}$2`,
-    )
-    .replace(
-      /(<span[^>]*data-page-field="page"[^>]*>)#(<\/span>)/g,
-      `$1${pageIndex + 1}$2`,
-    );
+}
+
+/**
+ * A band with every field's `text` set to its value in `context`. With
+ * `pageCounters`, page number/count are left empty for CSS paged-media
+ * counters (print pagination fills them per printed page).
+ */
+export function withFieldValues(
+  doc: JSONContent,
+  context: FieldContext,
+  options: { pageCounters?: boolean } = {},
+): JSONContent {
+  const visit = (node: JSONContent): JSONContent => {
+    if (node.type === "pageField") {
+      const kind = node.attrs?.kind;
+      const counter = options.pageCounters && (kind === "page" || kind === "pages");
+      return {
+        ...node,
+        attrs: { ...node.attrs, text: counter ? "" : fieldValue(node.attrs ?? {}, context) },
+      };
+    }
+    return node.content ? { ...node, content: node.content.map(visit) } : node;
+  };
+  return visit(doc);
 }

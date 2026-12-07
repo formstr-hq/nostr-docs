@@ -67,6 +67,7 @@
     "minisearch": "7.2.0",
     "nostr-signer-capacitor-plugin": "^0.0.5",
     "nostr-tools": "^2.7.0",
+    "pagedjs": "^0.4.3",
     "qrcode": "^1.5.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

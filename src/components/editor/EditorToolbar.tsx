@@ -34,6 +34,7 @@ import type { Event } from "nostr-tools";
 import RelayPresenceIndicator from "../RelayPresenceIndicator";
 import FormatBoldIcon from "@mui/icons-material/FormatBold";
 import FormatItalicIcon from "@mui/icons-material/FormatItalic";
+import HorizontalSplitIcon from "@mui/icons-material/HorizontalSplit";
 import InsertPageBreakIcon from "@mui/icons-material/InsertPageBreak";
 import TuneIcon from "@mui/icons-material/Tune";
 import StickyNote2OutlinedIcon from "@mui/icons-material/StickyNote2Outlined";
@@ -1604,6 +1605,21 @@ export function EditorToolbar({
                 sx={{ p: 0.75 }}
               >
                 <InsertPageBreakIcon sx={{ fontSize: 18 }} />
+              </IconButton>
+            </Tooltip>
+            )}
+
+            {/* Section break: a new page with its own page setup and
+                headers/footers (body only) */}
+            {"insertSectionBreak" in editor.commands && (
+            <Tooltip title="Section break (new page)">
+              <IconButton
+                size="small"
+                aria-label="Section break"
+                onClick={() => editor.chain().focus().insertSectionBreak().run()}
+                sx={{ p: 0.75 }}
+              >
+                <HorizontalSplitIcon sx={{ fontSize: 18 }} />
               </IconButton>
             </Tooltip>
             )}

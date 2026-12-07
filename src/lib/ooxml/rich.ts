@@ -93,9 +93,19 @@ function rawLabel(xml: string): string {
  * Unsupported blocks remain `ooxmlBlock` nodes carrying their raw XML, so they
  * are visible as placeholders and preserved for writing back.
  */
-export function ooxmlToRichDocument(parsed: OoxmlDocument): JSONContent {
+export function ooxmlToRichDocument(
+  parsed: OoxmlDocument,
+  options: {
+    /**
+     * Settings for the section that starts after the `index`-th section
+     * break (a paragraph carrying sectPr), for an imported section break.
+     */
+    sectionBreak?: (index: number) => Record<string, unknown>;
+  } = {},
+): JSONContent {
   const content: JSONContent[] = [];
   let index = 0;
+  let sectionBreaks = 0;
 
   while (index < parsed.blocks.length) {
     const block = parsed.blocks[index];
@@ -144,6 +154,15 @@ export function ooxmlToRichDocument(parsed: OoxmlDocument): JSONContent {
 
     content.push(paragraphNode(block));
     index += 1;
+    // A paragraph carrying sectPr ends a Word section: the next one starts
+    // after it (marked imported: its sectPr already exists in the body).
+    if (options.sectionBreak && block.pPrXml?.includes("sectPr")) {
+      sectionBreaks += 1;
+      content.push({
+        type: "pageBreak",
+        attrs: { section: { ...options.sectionBreak(sectionBreaks), imported: true } },
+      });
+    }
   }
 
   return {

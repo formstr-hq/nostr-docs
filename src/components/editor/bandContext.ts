@@ -7,4 +7,8 @@ import { createContext } from "react";
 export const BandPageContext = createContext<{
   pageIndex: number;
   pageCount: number;
+  sectionPageCount?: number;
+  /** For title / author fields. */
+  title?: string;
+  author?: string;
 }>({ pageIndex: 0, pageCount: 1 });

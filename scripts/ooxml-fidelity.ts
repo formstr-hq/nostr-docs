@@ -13,6 +13,7 @@ async function loadDataUrlImage(attrs: Record<string, unknown>) {
   return { data: new Uint8Array(Buffer.from(match[2], "base64")), mimeType: match[1] };
 }
 
+import type { JSONContent } from "@tiptap/core";
 import { DocxPackage } from "../src/lib/ooxml/package";
 import {
   parseDocumentXml,
@@ -170,8 +171,35 @@ for (const fixture of fixtures) {
       editedDiffs[0] === first.source.partName &&
       editedXml.includes("Band edit") &&
       bandText(reimported?.content).includes("Band edit");
+    // Unchanged blocks inside the edited band go back verbatim.
+    const firstSource = first.content.content?.[0]?.attrs?.ooxml as { xml?: string } | undefined;
+    const verbatim = !!firstSource?.xml && editedXml.includes(firstSource.xml);
     console.log(
-      `band edit (${first.kind}/${first.variant}): ${ok ? "OK" : `FAILED ${editedDiffs.join(", ")}`}`,
+      `band edit (${first.kind}/${first.variant}): ${ok ? "OK" : `FAILED ${editedDiffs.join(", ")}`}, original blocks ${verbatim ? "VERBATIM" : "REWRITTEN"}`,
+    );
+
+    // Editing a paragraph's text keeps its original paragraph properties.
+    const retexted = await pkg.clone();
+    const retextedDoc = parseDocumentXml(beforeXml);
+    let changedSource: { pPr?: string } | undefined;
+    const retext = (nodes: JSONContent[] | undefined): JSONContent[] | undefined =>
+      nodes?.map((node) => {
+        if (!changedSource && node.attrs?.ooxml?.pPr && JSON.stringify(node).includes('"text"')) {
+          changedSource = node.attrs.ooxml;
+          const swap = (inner: JSONContent): JSONContent =>
+            inner.type === "text"
+              ? { ...inner, text: `${inner.text} (edited)` }
+              : { ...inner, content: inner.content?.map(swap) };
+          return swap(node);
+        }
+        return { ...node, content: retext(node.content) };
+      });
+    const retextedBand = { ...first, content: { ...first.content, content: retext(first.content.content) } };
+    await writeBandsToPackage(retexted, retextedDoc, [retextedBand, ...rest], loadDataUrlImage);
+    const retextedXml = await retexted.text(first.source.partName);
+    const keptPPr = !changedSource?.pPr || retextedXml.includes(changedSource.pPr);
+    console.log(
+      `band paragraph edit: ${retextedXml.includes("(edited)") && keptPPr ? "OK (original paragraph properties kept)" : "FAILED"}`,
     );
   }
 

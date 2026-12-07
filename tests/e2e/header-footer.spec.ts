@@ -22,6 +22,12 @@ function bodyDoc(page: Page) {
   });
 }
 
+/** Insert a field from the band bar's "Insert field" menu. */
+async function insertField(page: Page, label: string) {
+  await page.getByRole("button", { name: "Insert field" }).click();
+  await page.getByRole("menuitem", { name: label, exact: true }).click();
+}
+
 async function newLetterhead(page: Page) {
   await loginAsGuest(page);
   await page.getByRole("button", { name: "All pages" }).click();
@@ -125,9 +131,9 @@ test("page numbers and a different first page, on screen and in exports", async 
   // Footer: "Page N of M" with live fields.
   await editBandCell(page, "footer", 2);
   await page.keyboard.type("Page ");
-  await page.getByRole("button", { name: "Insert the page number" }).click();
+  await insertField(page, "Page number");
   await page.keyboard.type(" of ");
-  await page.getByRole("button", { name: "Insert the number of pages" }).click();
+  await insertField(page, "Page count");
   await page.keyboard.press("Escape");
   await expect(band(page, "footer")).toContainText("Page 1 of 1");
 
@@ -238,12 +244,14 @@ test("Word headers import with variants, fields and images, and edits write back
 }, testInfo) => {
   const {
     Document,
+    ExternalHyperlink,
     Footer,
     Header,
     ImageRun,
     Packer,
     PageNumber,
     Paragraph,
+    SimpleField,
     TextRun,
   } = await import("docx");
   const png = Buffer.from(
@@ -265,7 +273,21 @@ test("Word headers import with variants, fields and images, and edits write back
               }),
             ],
           }),
-          first: new Header({ children: [new Paragraph("Cover Header")] }),
+          first: new Header({
+            children: [
+              new Paragraph({
+                children: [
+                  new TextRun("Cover Header by "),
+                  new SimpleField("AUTHOR", "Jane Doe"),
+                  new TextRun(" · "),
+                  new ExternalHyperlink({
+                    link: "https://acme.example",
+                    children: [new TextRun("acme.example")],
+                  }),
+                ],
+              }),
+            ],
+          }),
         },
         footers: {
           default: new Footer({
@@ -305,6 +327,9 @@ test("Word headers import with variants, fields and images, and edits write back
   // Page 1: Word's first-page header; its footer is blank (no first footer).
   await expect(band(page, "header", 0)).toHaveAttribute("data-variant", "first");
   await expect(band(page, "header", 0)).toContainText("Cover Header");
+  // Other Word fields keep their value; hyperlinks stay links.
+  await expect(band(page, "header", 0).locator('[data-page-field="author"]')).toHaveText("Jane Doe");
+  await expect(band(page, "header", 0).locator('a[href="https://acme.example"]')).toHaveText("acme.example");
   await expect(page.locator('[data-header-footer="footer"]')).toHaveCount(0);
 
   // A second page shows the default header (bold text + logo) and the fields.
@@ -353,4 +378,320 @@ test("Word headers import with variants, fields and images, and edits write back
   expect(after[edited[0]]).toContain("<w:drawing>");
   expect(Object.values(after).some((xml) => xml.includes("Cover Header"))).toBe(true);
   expect(Object.values(after).some((xml) => /PAGE/.test(xml))).toBe(true);
+});
+
+test("date and title fields fill in live and export as Word fields", async ({ page }) => {
+  await newLetterhead(page);
+  await editBandCell(page, "footer", 0);
+  await page.keyboard.press("Shift+Home");
+  await page.keyboard.press("Backspace");
+  await insertField(page, "Document title");
+  await page.keyboard.type(" — ");
+  await insertField(page, "Date");
+  await page.keyboard.press("Escape");
+
+  const today = new Date().toLocaleDateString("en-US", {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+  const footer = band(page, "footer");
+  await expect(footer.locator('[data-page-field="date"]')).toHaveText(today);
+  await expect(footer.locator('[data-page-field="title"]')).toHaveText(
+    "Brand partnership proposal",
+  );
+
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const htmlDownload = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /HTML/ }).click();
+  const html = await readFile(await (await htmlDownload).path(), "utf8");
+  expect(html).toContain(today);
+  expect(html).toMatch(/data-page-field="title"[^>]*>Brand partnership proposal</);
+
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const docxDownload = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /Word/ }).click();
+  const zip = await JSZip.loadAsync(await readFile(await (await docxDownload).path()));
+  const parts = await Promise.all(
+    Object.keys(zip.files)
+      .filter((name) => /^word\/footer\d+\.xml$/.test(name))
+      .map((name) => zip.file(name)!.async("string")),
+  );
+  const footerXml = parts.join("\n");
+  expect(footerXml).toMatch(/DATE/);
+  expect(footerXml).toMatch(/FILENAME/);
+  expect(footerXml).toContain(today);
+});
+
+test("PDF export paginates with Paged.js: variants and page numbers per printed page", async ({
+  page,
+}) => {
+  // Keep the print window open for inspection.
+  await page.context().addInitScript(() => {
+    window.print = () => {};
+  });
+  await newLetterhead(page);
+
+  // Footer "Page N of M", and a different first page header.
+  await editBandCell(page, "footer", 2);
+  await page.keyboard.type("Page ");
+  await insertField(page, "Page number");
+  await page.keyboard.type(" of ");
+  await insertField(page, "Page count");
+  await page.getByLabel("Different first page").click();
+  await page.keyboard.press("Escape");
+  // Long content so the first sheet overflows onto more printed pages.
+  await editorSurface(page).getByText("Sincerely,").click();
+  await page.keyboard.press("End");
+  for (let i = 0; i < 40; i += 1) {
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(`Filler paragraph ${i} to push the letter onto another page.`);
+  }
+
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const popupPromise = page.waitForEvent("popup");
+  await page.getByRole("menuitem", { name: /PDF/ }).click();
+  const popup = await popupPromise;
+  await popup.waitForFunction(
+    () => (window as Window & { __pagesPaginated?: boolean }).__pagesPaginated === true,
+    undefined,
+    { timeout: 30_000 },
+  );
+  const pages = await popup.evaluate(() =>
+    Array.from(document.querySelectorAll(".pagedjs_page")).map((sheet) => ({
+      header: (sheet.querySelector(".pagedjs_margin-top-center") as HTMLElement | null)?.innerText.trim() ?? "",
+      footer: (sheet.querySelector(".pagedjs_margin-bottom-center") as HTMLElement | null)?.innerText.trim() ?? "",
+    })),
+  );
+  expect(pages.length).toBeGreaterThanOrEqual(2);
+  // Page 1: the (empty) first-page variant; later pages: the default bands.
+  expect(pages[0].header).not.toContain("NORTHWIND STUDIO");
+  expect(pages[1].header).toContain("NORTHWIND STUDIO");
+  expect(pages[1].footer).toContain(`Page 2 of ${pages.length}`);
+  expect(pages.at(-1)!.footer).toContain(`Page ${pages.length} of ${pages.length}`);
+});
+
+test("a floating Word header logo lands where Word puts it and stays anchored", async ({
+  page,
+}, testInfo) => {
+  const docx = await import("docx");
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const source = new docx.Document({
+    sections: [
+      {
+        headers: {
+          default: new docx.Header({
+            children: [
+              new docx.Paragraph({
+                children: [
+                  new docx.TextRun("Floating Logo Co"),
+                  new docx.ImageRun({
+                    data: png,
+                    type: "png",
+                    transformation: { width: 48, height: 48 },
+                    floating: {
+                      horizontalPosition: {
+                        relative: docx.HorizontalPositionRelativeFrom.PAGE,
+                        offset: 480 * 9525, // 5in from the page's left edge
+                      },
+                      verticalPosition: {
+                        relative: docx.VerticalPositionRelativeFrom.PAGE,
+                        offset: 24 * 9525, // 0.25in from the top
+                      },
+                      wrap: { type: docx.TextWrappingType.NONE },
+                    },
+                  }),
+                ],
+              }),
+            ],
+          }),
+        },
+        children: [new docx.Paragraph("Floating body")],
+      },
+    ],
+  });
+  const path = testInfo.outputPath("floating.docx");
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(path, await docx.Packer.toBuffer(source));
+
+  await loginAsGuest(page);
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await page.getByRole("menuitem", { name: /Import pages/ }).click();
+  const importDialog = page.getByRole("dialog").filter({ hasText: "Import pages" });
+  await importDialog.getByLabel("Choose Markdown or zip files").setInputFiles([path]);
+  await importDialog.getByRole("button", { name: "Import 1 page" }).click();
+  await expect(importDialog.getByText("Imported 1 page.")).toBeVisible({ timeout: 30_000 });
+  await importDialog.getByRole("button", { name: "View pages" }).click();
+  await page.getByText("Floating body", { exact: false }).first().click();
+
+  const header = band(page, "header");
+  await expect(header).toContainText("Floating Logo Co", { timeout: 20_000 });
+  const logo = header.locator('[data-float="true"]');
+  await expect(logo).toHaveCount(1);
+  await expect(logo.locator("img")).toBeVisible();
+  const placed = await logo.evaluate((element) => {
+    const sheet = element.closest("[data-pages-page]")!.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    return { left: box.left - sheet.left, top: box.top - sheet.top };
+  });
+  expect(Math.abs(placed.left - 480)).toBeLessThan(3);
+  expect(Math.abs(placed.top - 24)).toBeLessThan(3);
+
+  // Edit the header text; the logo goes back as the same anchored drawing.
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Visual editor" }).click();
+  await header.getByText("Floating Logo Co").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Ltd");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /Word/ }).click();
+  const zip = await JSZip.loadAsync(await readFile(await (await download).path()));
+  const headers = await Promise.all(
+    Object.keys(zip.files)
+      .filter((name) => /^word\/header\d+\.xml$/.test(name))
+      .map((name) => zip.file(name)!.async("string")),
+  );
+  const edited = headers.find((xml) => xml.includes("Floating Logo Co Ltd"));
+  expect(edited).toBeTruthy();
+  expect(edited).toContain("<wp:anchor");
+  expect(edited).toContain(`<wp:posOffset>${480 * 9525}</wp:posOffset>`);
+});
+
+test("sections: own page setup and header, link to previous, exported", async ({ page }) => {
+  await newLetterhead(page);
+
+  // A section break starts section 2 on a new sheet.
+  await editorSurface(page).getByText("Sincerely,").click();
+  await page.getByRole("button", { name: "Section break" }).click();
+  await expect(page.locator("[data-pages-page]")).toHaveCount(2);
+  await page.keyboard.type("Annex body");
+
+  // Section 2's header follows section 1 until it is unlinked.
+  await expect(band(page, "header", 1)).toContainText("NORTHWIND STUDIO");
+  await editBandCell(page, "header", 0, 1);
+  await expect(page.getByText(/Section 2 · header/i)).toBeVisible();
+  const link = page.getByLabel("Link to previous");
+  await expect(link).toBeChecked();
+  await link.click();
+  await expect(link).not.toBeChecked();
+  await editBandCell(page, "header", 0, 1);
+  await page.keyboard.type(" Annex");
+  await page.keyboard.press("Escape");
+  await expect(band(page, "header", 1)).toContainText("NORTHWIND STUDIO Annex");
+  await expect(band(page, "header", 0)).not.toContainText("Annex");
+
+  // Section 2 in landscape, section 1 stays portrait.
+  await editorSurface(page).getByText("Annex body").click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Page setup/ }).click();
+  const dialog = page.getByRole("dialog").filter({ hasText: "Page setup" });
+  await expect(dialog.getByText("This section (section 2)")).toBeVisible();
+  await dialog.getByLabel("Orientation", { exact: true }).click();
+  await page.getByRole("option", { name: "Landscape", exact: true }).click();
+  await dialog.getByRole("button", { name: "Apply" }).click();
+  await expect(dialog).toBeHidden();
+  const sizes = await page.locator("[data-pages-page]").evaluateAll((sheets) =>
+    sheets.map((sheet) => {
+      const box = sheet.getBoundingClientRect();
+      return box.width > parseFloat(getComputedStyle(sheet).minHeight);
+    }),
+  );
+  expect(sizes).toEqual([false, true]);
+
+  // HTML export: each page with its own section's header.
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const htmlDownload = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /HTML/ }).click();
+  const html = await readFile(await (await htmlDownload).path(), "utf8");
+  const pages = html.split('<section class="pages-page">').slice(1);
+  expect(pages).toHaveLength(2);
+  expect(pages[0]).not.toContain("Annex<");
+  expect(pages[1]).toContain("Annex");
+
+  // Word export: two sections, the second landscape with its own header.
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const docxDownload = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /Word/ }).click();
+  const zip = await JSZip.loadAsync(await readFile(await (await docxDownload).path()));
+  const documentXml = await zip.file("word/document.xml")!.async("string");
+  const sectPrs = documentXml.match(/<w:sectPr[\s\S]*?<\/w:sectPr>/g) ?? [];
+  expect(sectPrs).toHaveLength(2);
+  expect(sectPrs[0]).not.toContain('w:orient="landscape"');
+  expect(sectPrs[1]).toContain('w:orient="landscape"');
+  expect(sectPrs[1]).toMatch(/w:headerReference/);
+  const headerTexts = await Promise.all(
+    Object.keys(zip.files)
+      .filter((name) => /^word\/header\d+\.xml$/.test(name))
+      .map((name) => zip.file(name)!.async("string")),
+  );
+  expect(headerTexts.some((xml) => xml.includes("Annex"))).toBe(true);
+});
+
+test("Word sections import with inheritance and export their own sectPr", async ({
+  page,
+}, testInfo) => {
+  const docx = await import("docx");
+  const source = new docx.Document({
+    sections: [
+      {
+        headers: { default: new docx.Header({ children: [new docx.Paragraph("First Section Header")] }) },
+        children: [new docx.Paragraph("Section one body")],
+      },
+      {
+        properties: {
+          page: { size: { orientation: docx.PageOrientation.LANDSCAPE, width: 12240, height: 15840 } },
+        },
+        footers: { default: new docx.Footer({ children: [new docx.Paragraph("Second Footer")] }) },
+        children: [new docx.Paragraph("Section two body")],
+      },
+    ],
+  });
+  const path = testInfo.outputPath("sections.docx");
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(path, await docx.Packer.toBuffer(source));
+
+  await loginAsGuest(page);
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await page.getByRole("menuitem", { name: /Import pages/ }).click();
+  const importDialog = page.getByRole("dialog").filter({ hasText: "Import pages" });
+  await importDialog.getByLabel("Choose Markdown or zip files").setInputFiles([path]);
+  await importDialog.getByRole("button", { name: "Import 1 page" }).click();
+  await expect(importDialog.getByText("Imported 1 page.")).toBeVisible({ timeout: 30_000 });
+  await importDialog.getByRole("button", { name: "View pages" }).click();
+  await page.getByText("Section one body", { exact: false }).first().click();
+
+  const sheets = page.locator("[data-pages-page]");
+  await expect(sheets).toHaveCount(2, { timeout: 20_000 });
+  // Section 2 inherits the header, has its own footer, and is landscape.
+  await expect(band(page, "header", 1)).toContainText("First Section Header");
+  await expect(band(page, "footer", 0)).toContainText("Second Footer");
+  const landscape = await sheets.evaluateAll((all) =>
+    all.map((sheet) => sheet.getBoundingClientRect().width > parseFloat(getComputedStyle(sheet).minHeight)),
+  );
+  expect(landscape).toEqual([false, true]);
+
+  // Export keeps both sections; section 2 still inherits its header.
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /Word/ }).click();
+  const zip = await JSZip.loadAsync(await readFile(await (await download).path()));
+  const documentXml = await zip.file("word/document.xml")!.async("string");
+  const sectPrs = documentXml.match(/<w:sectPr[\s\S]*?<\/w:sectPr>/g) ?? [];
+  expect(sectPrs).toHaveLength(2);
+  expect(sectPrs[0]).toMatch(/w:headerReference/);
+  expect(sectPrs[1]).not.toMatch(/w:headerReference/);
+  expect(sectPrs[1]).toMatch(/w:footerReference/);
+  expect(sectPrs[1]).toContain('w:orient="landscape"');
 });

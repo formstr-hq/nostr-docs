@@ -3,23 +3,27 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
+  useState,
   type MutableRefObject,
   type ReactNode,
 } from "react";
-import { Box, Button, Checkbox, FormControlLabel, Tooltip } from "@mui/material";
+import { Box, Button, Checkbox, FormControlLabel, Menu, MenuItem } from "@mui/material";
 import type { JSONContent, Editor } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
 import {
   bandForPage,
   bandHasContent,
   emptyBandDoc,
+  resolveBand,
   type BandKind,
   type BandVariant,
-  type DocBands,
+  type SectionBands,
 } from "../../lib/headerFooterDoc";
 import { headerFooterExtensions, type PageFieldKind } from "./headerFooter";
 import { BandPageContext } from "./bandContext";
+import { FIELD_LABELS } from "../../lib/fields";
 
 /** A page margin as DocumentPage sets it: fixed px, or per breakpoint. */
 export type PageSpacing = string | { xs: string; sm: string };
@@ -30,17 +34,23 @@ export type PageSpacing = string | { xs: string; sm: string };
  * clicked becomes editable (the toolbar then formats it).
  */
 type HeaderFooterEditing = {
-  bands: DocBands;
+  /** Bands per section (see lib/sections). */
+  sections: SectionBands;
+  sectionCount: number;
   pageCount: number;
+  /** Values for title / author fields. */
+  fieldContext: { title?: string; author?: string };
   editable: boolean;
   /** `${instance}:${band}` of the band being edited, if any. */
   activeKey: string | null;
   setActiveKey: (key: string | null) => void;
-  onChange: (band: BandKind, variant: BandVariant, doc: JSONContent) => void;
-  /** Turn "different first page" / "different odd & even" on or off. */
-  setVariantEnabled: (variant: "first" | "even", enabled: boolean) => void;
-  /** Remove a band entirely (all its variants). */
-  removeBand: (band: BandKind) => void;
+  onChange: (band: BandKind, variant: BandVariant, doc: JSONContent, section: number) => void;
+  /** Turn "different first page" / "different odd & even" on or off for a section. */
+  setVariantEnabled: (variant: "first" | "even", enabled: boolean, section: number) => void;
+  /** Word's "Link to previous" for a section's header or footer. */
+  setLinked: (band: BandKind, section: number, linked: boolean) => void;
+  /** Remove a section's band entirely (all its variants). */
+  removeBand: (band: BandKind, section: number) => void;
   /** The editable band editor, so the toolbar can format it. */
   setSlotEditor: (update: (current: Editor | null) => Editor | null) => void;
 };
@@ -171,18 +181,25 @@ function BandEditor({
 function BandBar({
   band,
   variant,
+  section,
+  linked,
   editing,
   onInsertField,
 }: {
   band: BandKind;
   variant: BandVariant;
+  section: number;
+  linked: boolean;
   editing: HeaderFooterEditing;
   onInsertField: (kind: PageFieldKind) => void;
 }) {
-  const hasFirst = "first" in editing.bands.header || "first" in editing.bands.footer;
-  const hasEven = "even" in editing.bands.header || "even" in editing.bands.footer;
+  const [fieldMenu, setFieldMenu] = useState<HTMLElement | null>(null);
+  const header = resolveBand(editing.sections, "header", section).set;
+  const footer = resolveBand(editing.sections, "footer", section).set;
+  const hasFirst = "first" in header || "first" in footer;
+  const hasEven = "even" in header || "even" in footer;
   const name = band === "header" ? "header" : "footer";
-  const title = `${VARIANT_LABELS[variant]}${name}`;
+  const title = `${editing.sectionCount > 1 ? `Section ${section + 1} · ` : ""}${VARIANT_LABELS[variant]}${name}`;
   return (
     <Box
       data-band-bar
@@ -213,6 +230,20 @@ function BandBar({
       <Box component="span" sx={{ fontWeight: 700, mr: 0.5, textTransform: "capitalize" }}>
         {title}
       </Box>
+      {section > 0 && (
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Checkbox
+              size="small"
+              sx={{ p: 0.25 }}
+              checked={linked}
+              onChange={(event) => editing.setLinked(band, section, event.target.checked)}
+            />
+          }
+          label="Link to previous"
+        />
+      )}
       <FormControlLabel
         sx={{ m: 0 }}
         control={
@@ -220,7 +251,7 @@ function BandBar({
             size="small"
             sx={{ p: 0.25 }}
             checked={hasFirst}
-            onChange={(event) => editing.setVariantEnabled("first", event.target.checked)}
+            onChange={(event) => editing.setVariantEnabled("first", event.target.checked, section)}
           />
         }
         label="Different first page"
@@ -232,22 +263,41 @@ function BandBar({
             size="small"
             sx={{ p: 0.25 }}
             checked={hasEven}
-            onChange={(event) => editing.setVariantEnabled("even", event.target.checked)}
+            onChange={(event) => editing.setVariantEnabled("even", event.target.checked, section)}
           />
         }
         label="Different odd & even"
       />
-      <Tooltip title="Insert the page number">
-        <Button size="small" onClick={() => onInsertField("page")}>
-          Page #
-        </Button>
-      </Tooltip>
-      <Tooltip title="Insert the number of pages">
-        <Button size="small" onClick={() => onInsertField("pages")}>
-          Page count
-        </Button>
-      </Tooltip>
-      <Button size="small" color="error" onClick={() => editing.removeBand(band)}>
+      <Button
+        size="small"
+        aria-haspopup="menu"
+        onClick={(event) => setFieldMenu(event.currentTarget)}
+      >
+        Insert field
+      </Button>
+      <Menu
+        anchorEl={fieldMenu}
+        open={!!fieldMenu}
+        onClose={() => setFieldMenu(null)}
+        // Keep the band editor focused so the field lands at the caret.
+        disableAutoFocus
+        disableRestoreFocus
+        slotProps={{ list: { onMouseDown: (event: React.MouseEvent) => event.preventDefault() } }}
+      >
+        {(Object.keys(FIELD_LABELS) as (keyof typeof FIELD_LABELS)[]).map((kind) => (
+          <MenuItem
+            key={kind}
+            dense
+            onClick={() => {
+              setFieldMenu(null);
+              onInsertField(kind);
+            }}
+          >
+            {FIELD_LABELS[kind]}
+          </MenuItem>
+        ))}
+      </Menu>
+      <Button size="small" color="error" onClick={() => editing.removeBand(band, section)}>
         Remove {name}
       </Button>
     </Box>
@@ -263,19 +313,57 @@ function BandBar({
 export function HeaderFooterBand({
   band,
   pageIndex,
+  sectionIndex = 0,
+  firstInSection = pageIndex === 0,
+  sectionPageCount,
   marginSx,
 }: {
   band: BandKind;
   pageIndex: number;
+  sectionIndex?: number;
+  firstInSection?: boolean;
+  sectionPageCount?: number;
   marginSx: Record<"top" | "right" | "bottom" | "left", PageSpacing>;
 }) {
   const instance = useId();
   const editing = useContext(HeaderFooterEditingContext);
   const pointer = useRef<{ x: number; y: number } | null>(null);
   const editorRef = useRef<Editor | null>(null);
+  const bandRef = useRef<HTMLDivElement | null>(null);
+
+  // Publish where this band sits on its page (and the page's size and
+  // margins) as CSS variables, so floating Word images land where Word puts
+  // them (see lib/imageFloat).
+  useLayoutEffect(() => {
+    const element = bandRef.current;
+    const sheet = element?.closest("[data-pages-page]") as HTMLElement | null;
+    if (!element || !sheet) return;
+    const update = () => {
+      const band = element.getBoundingClientRect();
+      const page = sheet.getBoundingClientRect();
+      const style = getComputedStyle(sheet);
+      const set = (name: string, value: number) => element.style.setProperty(name, `${value}px`);
+      set("--band-page-left", band.left - page.left);
+      set("--band-page-top", band.top - page.top);
+      set("--page-width", page.width);
+      set("--page-height", page.height);
+      set("--page-margin-left", parseFloat(style.paddingLeft) || 0);
+      set("--page-margin-right", parseFloat(style.paddingRight) || 0);
+      set("--page-margin-top", parseFloat(style.paddingTop) || 0);
+      set("--page-margin-bottom", parseFloat(style.paddingBottom) || 0);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(sheet);
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
+
   if (!editing) return null;
 
-  const { variant, doc } = bandForPage(editing.bands[band], pageIndex);
+  // This section's band, or the one it links to (Word's "Link to previous").
+  const { set, owner, linked } = resolveBand(editing.sections, band, sectionIndex);
+  const { variant, doc } = bandForPage(set, pageIndex, firstInSection);
   const key = `${instance}:${band}`;
   const active = editing.activeKey === key;
   const hasContent = bandHasContent(doc);
@@ -289,6 +377,7 @@ export function HeaderFooterBand({
 
   return (
     <Box
+      ref={bandRef}
       data-header-footer={band}
       data-variant={variant}
       contentEditable={false}
@@ -408,19 +497,23 @@ export function HeaderFooterBand({
         <BandBar
           band={band}
           variant={variant}
+          section={sectionIndex}
+          linked={linked}
           editing={editing}
           onInsertField={(kind) =>
             editorRef.current?.chain().focus().insertPageField(kind).run()
           }
         />
       )}
-      <BandPageContext.Provider value={{ pageIndex, pageCount: editing.pageCount }}>
+      <BandPageContext.Provider
+        value={{ pageIndex, pageCount: editing.pageCount, sectionPageCount, ...editing.fieldContext }}
+      >
         <BandEditor
           doc={doc}
           variant={variant}
           active={active}
           label={label}
-          onChange={(next) => editing.onChange(band, variant, next)}
+          onChange={(next) => editing.onChange(band, variant, next, owner)}
           onDone={() => editing.setActiveKey(null)}
           setSlotEditor={editing.setSlotEditor}
           pointer={pointer}

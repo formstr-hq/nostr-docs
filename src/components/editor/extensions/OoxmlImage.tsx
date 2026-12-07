@@ -5,6 +5,7 @@ import {
   type NodeViewProps,
 } from "@tiptap/react";
 import { EncryptedFilePreview } from "../EncryptedFilePreview";
+import { floatCss, floatCssText, type ImageFloat } from "../../../lib/imageFloat";
 
 function OoxmlImageNodeView({ node }: NodeViewProps) {
   const attrs = node.attrs;
@@ -14,10 +15,19 @@ function OoxmlImageNodeView({ node }: NodeViewProps) {
     attrs.width != null && Number.isFinite(Number(attrs.width))
       ? Number(attrs.width)
       : undefined;
+  // A floating (anchored) Word image sits where Word puts it on the page,
+  // using the page geometry its header/footer band publishes.
+  const float = attrs.float as ImageFloat | null;
+  const floatStyle = float
+    ? floatCss(float, width ?? 120, Number(attrs.height) || Math.round((width ?? 120) / 2))
+    : undefined;
+  const wrapperProps = floatStyle
+    ? { style: floatStyle, "data-float": "true" }
+    : {};
 
   if (!src) {
     return (
-      <NodeViewWrapper className="ooxml-image">
+      <NodeViewWrapper className="ooxml-image" {...wrapperProps}>
         <span className="ooxml-image-missing">[Image unavailable]</span>
       </NodeViewWrapper>
     );
@@ -26,7 +36,7 @@ function OoxmlImageNodeView({ node }: NodeViewProps) {
   // Legacy documents stored extracted images as data URLs.
   if (src.startsWith("data:")) {
     return (
-      <NodeViewWrapper className="ooxml-image">
+      <NodeViewWrapper className="ooxml-image" {...wrapperProps}>
         <img
           src={src}
           alt={alt}
@@ -43,14 +53,14 @@ function OoxmlImageNodeView({ node }: NodeViewProps) {
 
   if (!attrs.decryptionKey || !attrs.decryptionNonce) {
     return (
-      <NodeViewWrapper className="ooxml-image">
+      <NodeViewWrapper className="ooxml-image" {...wrapperProps}>
         <span className="ooxml-image-missing">[Image unavailable]</span>
       </NodeViewWrapper>
     );
   }
 
   return (
-    <NodeViewWrapper className="ooxml-image">
+    <NodeViewWrapper className="ooxml-image" {...wrapperProps}>
       <EncryptedFilePreview
         src={src}
         decryptionKey={String(attrs.decryptionKey)}
@@ -86,6 +96,18 @@ export const OoxmlImage = Node.create({
       size: { default: null },
       filename: { default: "Word image" },
       xml: { default: "" },
+      /** Word anchor position (floating image), see lib/imageFloat. */
+      float: {
+        default: null,
+        parseHTML: (element: HTMLElement) => {
+          try {
+            return JSON.parse(element.getAttribute("data-float") ?? "null");
+          } catch {
+            return null;
+          }
+        },
+        renderHTML: () => ({}),
+      },
     };
   },
 
@@ -93,7 +115,12 @@ export const OoxmlImage = Node.create({
     return [{ tag: "img[data-ooxml-image]" }];
   },
 
-  renderHTML({ HTMLAttributes }) {
+  renderHTML({ node, HTMLAttributes }) {
+    const float = node.attrs.float as ImageFloat | null;
+    const width = Number(node.attrs.width) || 120;
+    const floatStyle = float
+      ? floatCssText(float, width, Number(node.attrs.height) || Math.round(width / 2))
+      : "";
     const {
       xml: _xml,
       decryptionKey,
@@ -112,7 +139,7 @@ export const OoxmlImage = Node.create({
         mergeAttributes(attrs, {
           "data-ooxml-image": "true",
           class: "ooxml-image",
-          style: "max-width: 100%; height: auto;",
+          style: floatStyle ? `${floatStyle}; height: auto;` : "max-width: 100%; height: auto;",
         }),
       ];
     }
@@ -130,6 +157,7 @@ export const OoxmlImage = Node.create({
           String(filename || attrs.alt || "Word image"),
         ),
         ...(attrs.width != null ? { "data-width": String(attrs.width) } : {}),
+        ...(floatStyle ? { "data-float-style": floatStyle } : {}),
         ...(attrs.height != null ? { "data-height": String(attrs.height) } : {}),
         ...(size != null ? { "data-size": String(size) } : {}),
         class: "ooxml-image",

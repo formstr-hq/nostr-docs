@@ -45,6 +45,9 @@ export function DocumentPage({
   children,
   contentRef,
   pageIndex = 0,
+  sectionIndex = 0,
+  firstInSection = pageIndex === 0,
+  sectionPageCount,
 }: {
   layout: PageLayout;
   viewMode: PageViewMode;
@@ -52,6 +55,10 @@ export function DocumentPage({
   contentRef?: React.Ref<HTMLDivElement>;
   /** 0-based page number, for header/footer variants and page fields. */
   pageIndex?: number;
+  /** Section of this page and whether it starts it (see lib/sections). */
+  sectionIndex?: number;
+  firstInSection?: boolean;
+  sectionPageCount?: number;
 }) {
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
@@ -151,7 +158,14 @@ export function DocumentPage({
           ...typography,
         }}
       >
-        <HeaderFooterBand band="header" pageIndex={pageIndex} marginSx={marginSx} />
+        <HeaderFooterBand
+          band="header"
+          pageIndex={pageIndex}
+          sectionIndex={sectionIndex}
+          firstInSection={firstInSection}
+          sectionPageCount={sectionPageCount}
+          marginSx={marginSx}
+        />
         <Box
           data-pages-content
           ref={contentRef}
@@ -162,7 +176,14 @@ export function DocumentPage({
         >
           {children}
         </Box>
-        <HeaderFooterBand band="footer" pageIndex={pageIndex} marginSx={marginSx} />
+        <HeaderFooterBand
+          band="footer"
+          pageIndex={pageIndex}
+          sectionIndex={sectionIndex}
+          firstInSection={firstInSection}
+          sectionPageCount={sectionPageCount}
+          marginSx={marginSx}
+        />
       </Box>
     </Box>
   );
