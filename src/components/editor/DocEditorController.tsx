@@ -455,13 +455,23 @@ export function DocumentEditorController({
   // docs never touch this and keep the plain markdown path.
   const isCollabDoc =
     canWrite && !!viewKey && !!selectedDocumentId && !isDraft && !!activeVersion;
-  const collab = useCollabSession(
+  const { session: collab, failed: collabFailed } = useCollabSession(
     isCollabDoc ? selectedDocumentId : null,
     isCollabDoc ? viewKey : undefined,
     relays,
     isCollabDoc ? editKey : undefined,
   );
   const isCollabReady = isCollabDoc && !!collab?.ready;
+  // While the live session starts, the editor is read-only: it is re-created
+  // bound to the shared doc once the session is ready, and anything typed into
+  // the pre-session editor could not be merged into it. If the session can't
+  // start, the page is edited without live collaboration.
+  const isCollabConnecting = isCollabDoc && !isCollabReady && !collabFailed;
+  const isCollabConnectingRef = useRef(isCollabConnecting);
+  isCollabConnectingRef.current = isCollabConnecting;
+  // Where the user clicked while the editor was locked, to put the caret there
+  // once it unlocks.
+  const connectingClickRef = useRef<{ x: number; y: number } | null>(null);
   const { collaborators, collaboratorsRef } = useTrustedCollaborators(
     collab?.awareness,
     isCollabDoc ? selectedDocumentId : null,
@@ -1283,6 +1293,14 @@ Date: ${date} · Mood: ____
     ],
     editorProps: {
       attributes: { class: "tiptap" },
+      handleDOMEvents: {
+        mousedown(_view, event) {
+          if (isCollabConnectingRef.current) {
+            connectingClickRef.current = { x: event.clientX, y: event.clientY };
+          }
+          return false;
+        },
+      },
       handleClick(_view, _pos, event) {
         const target = event.target as HTMLElement | null;
         const anchor = target?.closest?.(
@@ -1314,10 +1332,9 @@ Date: ${date} · Mood: ____
     // Collab docs get their content from the Yjs doc (via Collaboration), not
     // from the markdown snapshot.
     content: isCollabReady ? undefined : initialEditorContent,
-    // Editing is never blocked. While a collab session is still connecting the
-    // user edits the plain-markdown editor; those keystrokes live in mdRef and
-    // are carried into the shared doc by the seed effect when it becomes ready.
-    editable: mode !== "preview",
+    // Read-only while a collab session is still connecting (see
+    // isCollabConnecting); the editor is re-created when it becomes ready.
+    editable: mode !== "preview" && !isCollabConnecting,
     onUpdate: ({ editor }) => {
       // Only trust TipTap as the source of truth in WYSIWYG mode. Spurious
       // onUpdate calls fire during mode transitions (EditorContent remount,
@@ -1504,7 +1521,7 @@ Date: ${date} · Mood: ____
     fieldContext: bandFieldContext,
     // Content, not layout: anyone who can edit the body can edit them.
     // Markdown (legacy) pages have nowhere to store them.
-    editable: isRichDocument && !isViewOnly && mode === "edit",
+    editable: isRichDocument && !isViewOnly && mode === "edit" && !isCollabConnecting,
     activeKey: activeSlotKey,
     setActiveKey: setActiveSlotKey,
     bodyEditor: editor,
@@ -1678,10 +1695,8 @@ Date: ${date} · Mood: ____
   // A brand-new collab session's Y.Doc starts empty and the Collaboration
   // extension can't know the pre-collab markdown snapshot. Give the initial
   // sync-step round-trip a chance to pull a peer's history first (the
-  // isCollabReady grace period); only seed if the doc is still empty. The seed
-  // uses mdRef (the live editor markdown) rather than the original snapshot, so
-  // anything the user typed while the session was connecting is preserved. Runs
-  // at most once per editor instance so it never clobbers collaborators' content.
+  // isCollabReady grace period); only seed if the doc is still empty. Runs at
+  // most once per editor instance so it never clobbers collaborators' content.
   const seededCollabDocRef = useRef(false);
   useEffect(() => {
     seededCollabDocRef.current = false;
@@ -1707,6 +1722,23 @@ Date: ${date} · Mood: ____
       );
     }
   }, [isCollabReady, editor, initialParsed]);
+
+  // Once the editor bound to the live session exists (not the pre-session one
+  // still rendered for a moment), put the caret where the user clicked while
+  // the editor was locked.
+  useEffect(() => {
+    if (!editor || !isCollabReady || !connectingClickRef.current) return;
+    if (!editor.extensionManager.extensions.some((ext) => ext.name === "collaboration")) return;
+    const click = connectingClickRef.current;
+    connectingClickRef.current = null;
+    // After the re-created editor's view is laid out.
+    requestAnimationFrame(() => {
+      if (editor.isDestroyed || !editor.isEditable) return;
+      const pos = editor.view.posAtCoords({ left: click.x, top: click.y })?.pos;
+      if (typeof pos === "number") editor.chain().focus().setTextSelection(pos).run();
+      else editor.commands.focus();
+    });
+  }, [isCollabReady, editor]);
 
   const activeTextSuggestion = textSuggest.suggestion;
   const localAIPrefs = textSuggest.prefs;
@@ -1773,8 +1805,8 @@ Date: ${date} · Mood: ____
   /* ── Lock the editor during preview/review ────────────── */
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(mode !== "preview" && !proofreadReview, false);
-  }, [mode, editor, proofreadReview]);
+    editor.setEditable(mode !== "preview" && !proofreadReview && !isCollabConnecting, false);
+  }, [mode, editor, proofreadReview, isCollabConnecting]);
 
   /* ── Sync split-mode Markdown when returning to edit ──── */
   useEffect(() => {
@@ -2834,6 +2866,7 @@ Date: ${date} · Mood: ____
             handleDelete={handleDelete}
             onShare={handleShareClick}
             editor={formattingEditor}
+            formattingDisabled={isCollabConnecting}
             focusMode={focusMode}
             onToggleFocusMode={handleToggleFocusMode}
             isViewOnly={isViewOnly}
@@ -2944,6 +2977,7 @@ Date: ${date} · Mood: ____
               onToggleMode={() => setMode("edit")}
               isMobile={isMobile}
               canEdit={!isViewOnly}
+              readOnly={isCollabConnecting}
               commentsEnabled={commentsEnabled}
               showComments={commentsEnabled && showComments}
               onCloseComments={() => setShowComments(false)}
@@ -3009,9 +3043,18 @@ Date: ${date} · Mood: ____
         )}
         {isCollabDoc && (collaborators.size > 0 || !isCollabReady) && (
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-            {!isCollabReady && (
+            {isCollabConnecting && (
               <Typography variant="caption" color="text.secondary">
                 Connecting…
+              </Typography>
+            )}
+            {collabFailed && (
+              <Typography
+                variant="caption"
+                color="warning.main"
+                title="Your edits are saved as usual, but others' changes won't appear until you reload."
+              >
+                Live editing unavailable
               </Typography>
             )}
             <PresenceAvatars collaborators={collaborators} />

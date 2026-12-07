@@ -152,6 +152,8 @@ type Props = {
   handleDelete: () => void;
   onShare: () => void;
   editor: Editor | null;
+  /** Formatting is unavailable for now (a live session is still connecting). */
+  formattingDisabled?: boolean;
   focusMode: boolean;
   onToggleFocusMode: () => void;
   isViewOnly: boolean;
@@ -203,6 +205,7 @@ export function EditorToolbar({
   handleDelete,
   onShare,
   editor,
+  formattingDisabled = false,
   focusMode,
   onToggleFocusMode,
   isViewOnly,
@@ -1105,7 +1108,9 @@ export function EditorToolbar({
               "& > *": {
                 flexShrink: 0,
               },
+              ...(formattingDisabled ? { opacity: 0.5, pointerEvents: "none" } : {}),
             }}
+            aria-disabled={formattingDisabled || undefined}
           >
             {/* Undo / Redo */}
             <Tooltip title="Undo">

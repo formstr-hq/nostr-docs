@@ -32,6 +32,8 @@ type Props = {
   onToggleMode: () => void;
   isMobile: boolean;
   canEdit: boolean;
+  /** Temporarily not editable (a live session is still connecting). */
+  readOnly?: boolean;
   commentsEnabled: boolean;
   showComments: boolean;
   onCloseComments: () => void;
@@ -212,6 +214,7 @@ export function DocEditorSurface({
   onToggleMode,
   isMobile,
   canEdit,
+  readOnly = false,
   commentsEnabled,
   showComments,
   onCloseComments,
@@ -344,6 +347,7 @@ export function DocEditorSurface({
         onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) =>
           onChange(e.target.value)
         }
+        readOnly={readOnly}
         spellCheck={false}
         placeholder="Start writing Markdown here…"
         sx={{

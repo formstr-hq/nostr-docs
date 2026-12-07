@@ -503,3 +503,77 @@ test("a participant sees a shared doc exactly once", async ({ page, browser }) =
 
   await context.close();
 });
+
+/**
+ * A collaborator whose live session is slow to start sees the page but can't
+ * type into it until the session is ready (anything typed into the
+ * pre-session editor would be dropped when it is re-created on the shared
+ * doc); then the caret goes where they clicked and their edits sync.
+ */
+test("the editor is read-only while connecting, then editable where you clicked", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const { shareLink } = await ownerCreateAndShareOpen(page);
+  await expect(page.getByText(/Connecting/)).toBeHidden({ timeout: 20_000 });
+
+  const context = await browser.newContext();
+  const collaborator = await context.newPage();
+  // Hold the session's IndexedDB module back so "Connecting…" lasts.
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await collaborator.route(/\/\.vite\/deps\/y-indexeddb\.js/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await loginAsGuest(collaborator);
+  await collaborator.goto(shareLink);
+  await unlockAfterReload(collaborator);
+  await expect(collaborator.getByText("Shared page · edit access")).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(collaborator.getByText("Connecting…")).toBeVisible();
+  await becomeVisualEditor(collaborator);
+
+  const surface = editorSurface(collaborator);
+  await expect(surface).toHaveAttribute("contenteditable", "false");
+  await surface.getByText("body").click();
+  await collaborator.keyboard.type("zzdropped");
+  await expect(surface).not.toContainText("zzdropped");
+
+  release();
+  await expect(collaborator.getByText("Connecting…")).toBeHidden({ timeout: 20_000 });
+  await expect(surface).toHaveAttribute("contenteditable", "true");
+  // No new click: the caret is back where the user clicked.
+  await collaborator.keyboard.type("KEPT");
+  await expect(surface).toContainText("KEPT");
+  await expect(surface).toContainText(/b\w*KEPT\w*/);
+  await expect(page.getByText(/KEPT/).first()).toBeVisible({ timeout: 15_000 });
+
+  await context.close();
+});
+
+/** A session that can't start leaves the page editable, without live sync. */
+test("the editor unlocks when the live session cannot start", async ({ page, browser }) => {
+  test.setTimeout(120_000);
+  const { shareLink } = await ownerCreateAndShareOpen(page);
+
+  const context = await browser.newContext();
+  const collaborator = await context.newPage();
+  await collaborator.route(/\/\.vite\/deps\/y-indexeddb\.js/, (route) => route.abort());
+  await loginAsGuest(collaborator);
+  await collaborator.goto(shareLink);
+  await unlockAfterReload(collaborator);
+  await expect(collaborator.getByText("Live editing unavailable")).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(collaborator.getByText("Connecting…")).toBeHidden();
+  await becomeVisualEditor(collaborator);
+  const surface = editorSurface(collaborator);
+  await expect(surface).toHaveAttribute("contenteditable", "true");
+  await appendLine(collaborator, "offline edit");
+  await expect(surface).toContainText("offline edit");
+
+  await context.close();
+});

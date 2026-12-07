@@ -15,6 +15,12 @@ import { KIND_SESSION_ATTESTATION } from "../nostr/kinds";
 const SESSION_TTL_SEC = 12 * 60 * 60;
 
 const SESSION_STORAGE_PREFIX = "nostr-docs-collab-session:";
+// How long starting a session waits for the signer's attestation. A remote
+// signer may sit on the prompt; the editor is read-only until the session
+// starts, so it must not wait on that. The attempt carries on in the
+// background and the provider adds the attestation to ops once it lands (peers
+// pick up anything they rejected before at the next sync-step round-trip).
+const ATTEST_WAIT_MS = 4_000;
 
 /**
  * A per-tab collaboration session. `attestation` is a real-key-signed event that
@@ -171,7 +177,10 @@ export async function getOrCreateSession(
       editSecret,
     );
   }
-  await attestIfPossible(session);
+  await Promise.race([
+    attestIfPossible(session),
+    new Promise<void>((resolve) => setTimeout(resolve, ATTEST_WAIT_MS)),
+  ]);
 
   sessionCache.set(docAddress, session);
   saveToSessionStorage(session);
