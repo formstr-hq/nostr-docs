@@ -13,6 +13,7 @@ import { MarkdownColor } from "../components/editor/extensions/MarkdownColor";
 import { OoxmlBlock } from "../components/editor/extensions/OoxmlBlock";
 import { OoxmlImage } from "../components/editor/extensions/OoxmlImage";
 import { Page } from "../components/editor/extensions/Page";
+import { PageHeaderFooter } from "../components/editor/extensions/PageHeaderFooter";
 import MarkdownIt from "markdown-it";
 import { Indent } from "../components/editor/extensions/Indent";
 import { EncryptedFileNode } from "../components/editor/extensions/EncryptedFileNode";
@@ -45,6 +46,7 @@ const documentExtensions = [
   OoxmlBlock,
   OoxmlImage,
   Page,
+  PageHeaderFooter,
   Indent,
   EncryptedFileNode,
   CommentHighlight,

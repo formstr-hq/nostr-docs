@@ -251,7 +251,14 @@ function inlineToMarkdown(node: JSONContent): string {
 function blockToMarkdown(node: JSONContent, depth = 0): string {
   switch (node.type) {
     case "doc":
-      return (node.content ?? []).map((child) => blockToMarkdown(child)).join("\n\n");
+      return (node.content ?? [])
+        .map((child) => blockToMarkdown(child))
+        .filter((block) => block !== "")
+        .join("\n\n");
+    // Running header/footer are page furniture, not Markdown body content.
+    case "pageHeader":
+    case "pageFooter":
+      return "";
     case "paragraph":
       return inlineToMarkdown(node);
     case "heading": {
@@ -336,7 +343,10 @@ function blockToMarkdown(node: JSONContent, depth = 0): string {
       return `<nostr-form data-naddr="${attrs.naddr ?? ""}" data-nkeys="${attrs.nkeys ?? ""}"></nostr-form>`;
     }
     default:
-      return (node.content ?? []).map((child) => blockToMarkdown(child, depth)).join("\n\n");
+      return (node.content ?? [])
+        .map((child) => blockToMarkdown(child, depth))
+        .filter((block) => block !== "")
+        .join("\n\n");
   }
 }
 

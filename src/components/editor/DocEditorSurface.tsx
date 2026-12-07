@@ -3,7 +3,7 @@ import { Box, Button, Typography, useTheme, Fab } from "@mui/material";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
-import { EditorContent } from "@tiptap/react";
+import { EditorContent, useEditorState } from "@tiptap/react";
 import type { Editor } from "@tiptap/react";
 import EditIcon from "@mui/icons-material/Edit";
 import AddIcon from "@mui/icons-material/Add";
@@ -187,6 +187,13 @@ export function DocEditorSurface({
 }: Props) {
   const theme = useTheme();
   const previewRef = useRef<HTMLDivElement>(null);
+  // Reactive: wrapping into pages happens in an effect without a re-render,
+  // and switching branches later remounts the editor (and every node view).
+  const hasPageNodes =
+    useEditorState({
+      editor,
+      selector: ({ editor: e }) => e?.state.doc.firstChild?.type.name === "page",
+    }) ?? false;
 
   const linkSx = {
     "& a": {
@@ -374,6 +381,8 @@ export function DocEditorSurface({
 
   /* ── Edit mode — TipTap WYSIWYG ───────────────────────── */
   const handleEditorClick = (e: React.MouseEvent) => {
+    // Header/footer bands have their own editors; don't pull focus to the body.
+    if ((e.target as Element).closest?.("[data-header-footer]")) return;
     const handled = handleHighlightClick(e);
     editor?.commands.focus();
     if (!handled && isMobile && showComments) onCloseComments();
@@ -400,9 +409,6 @@ export function DocEditorSurface({
       .run();
   };
 
-  const hasPageNodes = (editor?.getJSON().content ?? []).some(
-    (node) => node.type === "page",
-  );
 
   return (
     <Box data-pages-editor sx={{ display: "flex", flex: 1, overflow: "hidden", bgcolor: "background.default" }}>

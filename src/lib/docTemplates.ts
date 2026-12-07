@@ -1,5 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
-import type { PageLayout } from "./docLayout";
+import { headerFooterFromText, type PageLayout } from "./docLayout";
 import { richDocumentToMarkdown } from "./documentFormat";
 
 export type DocumentTemplateKind =
@@ -515,8 +515,13 @@ Founder, Northwind Studio`,
         paragraph: { align: "left", lineHeight: 1.55, marginBottomPt: 6 },
         blockquote: { fontStyle: "italic" },
       },
-      header: { left: "NORTHWIND STUDIO", right: "hello@northwind.studio" },
-      footer: { center: "northwind.studio · 123 Market Street, San Francisco" },
+      header: headerFooterFromText({
+        left: "NORTHWIND STUDIO",
+        right: "hello@northwind.studio",
+      }),
+      footer: headerFooterFromText({
+        center: "northwind.studio · 123 Market Street, San Francisco",
+      }),
     },
   },
   {
@@ -635,7 +640,7 @@ Please reference INV-2026-014 with your payment.`,
         paragraph: { align: "left", lineHeight: 1.4, marginBottomPt: 3 },
         blockquote: { fontStyle: "italic" },
       },
-      footer: { center: "Thank you for your business." },
+      footer: headerFooterFromText({ center: "Thank you for your business." }),
     },
   },
   {

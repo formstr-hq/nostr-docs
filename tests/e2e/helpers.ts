@@ -242,3 +242,33 @@ export async function save(page: Page) {
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page).toHaveURL(/\/doc\/naddr1/, { timeout: 20_000 });
 }
+
+/** A page sheet's header or footer band. */
+export function band(page: Page, kind: "header" | "footer", index = 0) {
+  return page.locator(`[data-header-footer="${kind}"]`).nth(index);
+}
+
+/**
+ * Put the caret at the end of one cell (0 left, 1 center, 2 right) of a band,
+ * activating the band first if needed.
+ */
+export async function editBandCell(
+  page: Page,
+  kind: "header" | "footer",
+  cell: 0 | 1 | 2,
+  index = 0,
+) {
+  const target = band(page, kind, index);
+  await target.scrollIntoViewIfNeeded();
+  const x = (box: { width: number }) => [0.04, 0.5, 0.96][cell] * box.width;
+  let box = (await target.boundingBox())!;
+  if ((await target.getAttribute("role")) === "button") {
+    await target.click({ position: { x: x(box), y: box.height / 2 } });
+    await expect(page.locator(`[aria-label$="${kind}"][contenteditable="true"]`)).toBeFocused();
+    box = (await target.boundingBox())!;
+  }
+  const cellBox = (await target.locator("[data-band-cell]").nth(cell).boundingBox())!;
+  await page.mouse.click(cellBox.x + cellBox.width / 2, cellBox.y + cellBox.height / 2);
+  await page.keyboard.press("End");
+}
+

@@ -27,7 +27,8 @@ import { getDocumentTags } from "../AllPagesView";
 import { useNavigate, useBlocker } from "react-router-dom";
 import { finalizeEvent, generateSecretKey, getPublicKey, getEventHash, nip19, type Event } from "nostr-tools";
 import { bytesToHex, hexToBytes } from "nostr-tools/utils";
-import { useEditor, type Editor } from "@tiptap/react";
+import { useEditor, useEditorState, type Editor } from "@tiptap/react";
+import type { JSONContent } from "@tiptap/core";
 import {
   DOMParser as ProseMirrorDOMParser,
   type Node as ProseMirrorNode,
@@ -58,6 +59,19 @@ import { Indent } from "./extensions/Indent";
 import { TableHandles } from "./extensions/TableHandles";
 import { AlignableParagraph, AlignableHeading } from "./extensions/AlignableBlocks";
 import { PageBreak } from "./extensions/PageBreak";
+import {
+  PageHeaderFooter,
+  bandsFromEditorDoc,
+  pageCountOf,
+} from "./extensions/PageHeaderFooter";
+import { HeaderFooterEditingProvider } from "./HeaderFooterBand";
+import {
+  bandDocFromSlots,
+  emptyBandDoc,
+  type BandKind,
+  type BandVariant,
+  type DocBands,
+} from "../../lib/headerFooterDoc";
 import {
   GhostTextSuggestion,
   setGhostSuggestion,
@@ -202,7 +216,19 @@ function parseMarkdownDocument(editor: Editor, markdown: string): ProseMirrorNod
   // Parse in an inert document: assigning innerHTML on an element of the live
   // document would load resources and fire handlers like <img onerror>.
   const body = new DOMParser().parseFromString(html, "text/html").body;
-  return ProseMirrorDOMParser.fromSchema(editor.schema).parse(body);
+  const parsed = ProseMirrorDOMParser.fromSchema(editor.schema).parse(body);
+  // Markdown has no headers/footers; keep the band nodes the editor holds.
+  const headers: ProseMirrorNode[] = [];
+  const footers: ProseMirrorNode[] = [];
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === "pageHeader") headers.push(node);
+    else if (node.type.name === "pageFooter") footers.push(node);
+    return node.type.name === "page";
+  });
+  if (headers.length === 0 && footers.length === 0) return parsed;
+  const blocks: ProseMirrorNode[] = [];
+  parsed.content.forEach((node) => blocks.push(node));
+  return editor.schema.nodes.doc.create(null, [...headers, ...blocks, ...footers]);
 }
 
 /** A legacy page's rich-kind copy already exists, so it must not be rewritten. */
@@ -580,6 +606,13 @@ export function DocumentEditorController({
     if (layoutEquals(next, layout)) return;
     setLayout(next);
   };
+
+  /* ── Running header/footer ───────────────────────────────
+     They are document content (pageHeader/pageFooter nodes). A layout may
+     still carry them (template, DOCX import, older layouts): it is shown
+     until the first save moves them into the document. */
+  const [activeSlotKey, setActiveSlotKey] = useState<string | null>(null);
+  const [slotEditor, setSlotEditor] = useState<Editor | null>(null);
 
   const accentColor =
     layout.ruleColor ?? layout.styles?.h2?.color ?? "#2563EB";
@@ -1037,6 +1070,7 @@ Date: ${date} · Mood: ____
       OoxmlBlock,
       OoxmlImage,
       Page,
+      PageHeaderFooter,
       Indent,
       PageBreak,
       GhostTextSuggestion,
@@ -1403,6 +1437,78 @@ Date: ${date} · Mood: ____
       cancelled = true;
     };
   }, [editor, initialBodyManifestKey, initialRawContent]);
+
+  /* ── Header/footer: shown from the document, editable in place ─── */
+  const editorBands =
+    useEditorState({
+      editor,
+      selector: ({ editor: e }) =>
+        e
+          ? { bands: bandsFromEditorDoc(e.state.doc), pageCount: pageCountOf(e.state.doc) }
+          : null,
+    }) ?? { bands: { header: {}, footer: {} } as DocBands, pageCount: 1 };
+  // The document's bands; a layout may still carry plain-text slots
+  // (template, older layouts) until the first save moves them in.
+  const bands: DocBands = {
+    header: { ...editorBands.bands.header },
+    footer: { ...editorBands.bands.footer },
+  };
+  if (!("default" in bands.header) && layout.header) {
+    bands.header.default = bandDocFromSlots(layout.header);
+  }
+  if (!("default" in bands.footer) && layout.footer) {
+    bands.footer.default = bandDocFromSlots(layout.footer);
+  }
+
+  // Clicking back into the body ends header/footer editing.
+  useEffect(() => {
+    if (!editor) return;
+    const endSlotEditing = () => setActiveSlotKey(null);
+    editor.on("focus", endSlotEditing);
+    return () => {
+      editor.off("focus", endSlotEditing);
+    };
+  }, [editor]);
+
+  const headerFooterEditing = {
+    bands,
+    pageCount: editorBands.pageCount,
+    // Content, not layout: anyone who can edit the body can edit them.
+    // Markdown (legacy) pages have nowhere to store them.
+    editable: isRichDocument && !isViewOnly && mode === "edit",
+    activeKey: activeSlotKey,
+    setActiveKey: setActiveSlotKey,
+    onChange: (band: BandKind, variant: BandVariant, doc: JSONContent) => {
+      editor?.commands.setBand(band, variant, doc);
+    },
+    setVariantEnabled: (variant: "first" | "even", enabled: boolean) => {
+      if (!editor) return;
+      // Like Word, the choice applies to the header and the footer together.
+      let chain = editor.chain();
+      for (const band of ["header", "footer"] as const) {
+        const present = variant in bands[band];
+        if (enabled && !present) chain = chain.setBand(band, variant, emptyBandDoc());
+        if (!enabled && present) chain = chain.removeBand(band, variant);
+      }
+      chain.run();
+    },
+    removeBand: (band: BandKind) => {
+      if (!editor) return;
+      let chain = editor.chain();
+      for (const variant of ["default", "first", "even"] as const) {
+        if (variant in editorBands.bands[band]) chain = chain.removeBand(band, variant);
+      }
+      chain.run();
+      if (layout[band]) {
+        const { [band]: _removed, ...rest } = layout;
+        setLayout(rest as PageLayout);
+      }
+      setActiveSlotKey(null);
+    },
+    setSlotEditor,
+  };
+  /** The editor the toolbar formats: the header/footer slot being edited, or the body. */
+  const formattingEditor = slotEditor ?? editor;
 
   /* ── Keep page containers in sync with the canvas mode ─── */
   useEffect(() => {
@@ -1880,7 +1986,9 @@ Date: ${date} · Mood: ____
   /* ── File upload ───────────────────────────────────────── */
 
   const handleFileUpload = async (file: File) => {
-    if (!editor) return;
+    // Into the header/footer band being edited (a logo), else the body.
+    const target = formattingEditor ?? editor;
+    if (!target) return;
 
     if (blossomServers.length === 0) {
       setToast({ open: true, message: "No blossom servers configured", severity: "error" });
@@ -1897,8 +2005,8 @@ Date: ${date} · Mood: ____
 
       // Move cursor to end of current selection first — prevents replacing a
       // selected file node when the user uploads another while one is selected.
-      const insertPos = editor.state.selection.to;
-      editor.chain()
+      const insertPos = target.state.selection.to;
+      target.chain()
         .setTextSelection(insertPos)
         .insertContent({
           type: "encryptedFile",
@@ -2030,7 +2138,10 @@ Date: ${date} · Mood: ____
     }
   };
 
-  const saveNewDocument = async (content: string): Promise<string> => {
+  const saveNewDocument = async (
+    content: string,
+    newLayout: PageLayout = layout,
+  ): Promise<string> => {
     const dTag = makeTag(6);
     let pubkey: string;
     if (editKey) pubkey = getPublicKey(hexToBytes(editKey));
@@ -2040,8 +2151,8 @@ Date: ${date} · Mood: ____
     }
     const address = `${KIND_RICH_DOCUMENT}:${pubkey}:${dTag}`;
     await saveSnapshotWithAddress(address, content, draftLocalOnly, KIND_RICH_DOCUMENT);
-    if (!layoutEquals(layout, DEFAULT_PAGE_LAYOUT)) {
-      await setDocLayout(address, layout);
+    if (!layoutEquals(newLayout, DEFAULT_PAGE_LAYOUT)) {
+      await setDocLayout(address, newLayout);
     }
     if (draftLocalOnly) markLocalOnly(address, true);
     setSelectedDocumentId(address);
@@ -2077,6 +2188,7 @@ Date: ${date} · Mood: ____
     legacyAddress: string,
     richAddress: string,
     content: string,
+    newLayout: PageLayout = layout,
   ) => {
     const [, pubkey, ...rest] = richAddress.split(":");
     const naddr = nip19.naddrEncode({
@@ -2102,7 +2214,7 @@ Date: ${date} · Mood: ____
       isLocalOnly,
       KIND_RICH_DOCUMENT,
     );
-    await moveDocMetadata(legacyAddress, richAddress, { layout });
+    await moveDocMetadata(legacyAddress, richAddress, { layout: newLayout });
     if (isLocalOnly) markLocalOnly(richAddress, true);
 
     setSelectedDocumentId(richAddress);
@@ -2170,6 +2282,24 @@ Date: ${date} · Mood: ____
         : null;
     const writesRich = isRichDocument || !!upgradeAddress;
 
+    // Header/footer still carried by the layout (template, DOCX import, older
+    // layouts) move into the document now that its content is loaded.
+    let saveLayout = layout;
+    if (writesRich && editor && (layout.header || layout.footer)) {
+      const present = bandsFromEditorDoc(editor.state.doc);
+      let chain = editor.chain();
+      if (layout.header && !("default" in present.header)) {
+        chain = chain.setBand("header", "default", bandDocFromSlots(layout.header));
+      }
+      if (layout.footer && !("default" in present.footer)) {
+        chain = chain.setBand("footer", "default", bandDocFromSlots(layout.footer));
+      }
+      chain.setMeta("addToHistory", false).run();
+      const { header: _header, footer: _footer, ...rest } = layout;
+      saveLayout = rest as PageLayout;
+      setLayout(saveLayout);
+    }
+
     const rawDoc =
       writesRich && editor
         ? mode === "split"
@@ -2183,7 +2313,7 @@ Date: ${date} · Mood: ____
       : isRichDocument
         ? !!docToSave && JSON.stringify(docToSave) !== lastSavedDocRef.current
         : mdToSave !== lastSavedMdRef.current;
-    const layoutChanged = !layoutEquals(layout, lastSavedLayoutRef.current);
+    const layoutChanged = !layoutEquals(saveLayout, lastSavedLayoutRef.current);
     if (!docChanged && !layoutChanged) return true;
 
     setSaving(true);
@@ -2213,22 +2343,30 @@ Date: ${date} · Mood: ____
       }
 
       lastSavedMdRef.current = mdToSave; // update before navigate() fires in saveNewDocument
+      // mdToSave is read fresh from the editor; mdRef can lag behind edits made
+      // without an update event (e.g. wrapping into page sheets), which would
+      // leave a just-saved page looking dirty and block the navigation.
+      if (mdRef.current !== mdToSave) {
+        mdRef.current = mdToSave;
+        setMd(mdToSave);
+      }
       lastSavedContentRef.current = contentToSave;
       // The navigation below is synchronous with the save; mark both saved now so
       // the unsaved-changes blocker sees the page as saved.
-      lastSavedLayoutRef.current = layout;
+      lastSavedLayoutRef.current = saveLayout;
 
       if (isDraft) {
-        await saveNewDocument(contentToSave);
+        await saveNewDocument(contentToSave, saveLayout);
       } else if (upgradeAddress) {
         await upgradeLegacyDocument(
           selectedDocumentId!,
           upgradeAddress,
           contentToSave,
+          saveLayout,
         );
       } else {
         if (docChanged) await saveExistingDocument(selectedDocumentId!, contentToSave);
-        if (layoutChanged) await setDocLayout(selectedDocumentId!, layout);
+        if (layoutChanged) await setDocLayout(selectedDocumentId!, saveLayout);
       }
       setLastSavedAt(new Date());
       setWasAutoSaved(silent);
@@ -2314,7 +2452,7 @@ Date: ${date} · Mood: ____
   const handleExportHtml = () => {
     if (!editor) return;
     const html = editor.getHTML();
-    void exportAsHtml(html, getDocTitle(), layout);
+    void exportAsHtml(html, getDocTitle(), layout, { bands });
   };
 
   const handleExportPlainText = () => {
@@ -2323,7 +2461,7 @@ Date: ${date} · Mood: ____
 
   const handleExportPdf = () => {
     if (!editor) return;
-    void exportAsPdf(editor.getHTML(), getDocTitle(), layout);
+    void exportAsPdf(editor.getHTML(), getDocTitle(), layout, { bands });
   };
 
   const handleExportDoc = async () => {
@@ -2359,7 +2497,7 @@ Date: ${date} · Mood: ____
         console.warn("OOXML export failed; falling back to HTML->DOCX:", err);
       }
     }
-    void exportAsDocx(editor.getHTML(), getDocTitle(), layout);
+    void exportAsDocx(editor.getHTML(), getDocTitle(), layout, { bands });
   };
 
   const handleFormCreated = (naddr: string, nkeys?: string) => {
@@ -2382,18 +2520,19 @@ Date: ${date} · Mood: ____
   };
 
   const handleTextColorChange = (color: string) => {
-    if (!editor) return;
-    const { selection } = editor.state;
+    const target = formattingEditor;
+    if (!target) return;
+    const { selection } = target.state;
     if (selection.empty) {
       const { $from } = selection;
       const from = $from.start();
       const to = $from.end();
       if (to > from) {
-        editor.chain().focus().setTextSelection({ from, to }).setColor(color).run();
+        target.chain().focus().setTextSelection({ from, to }).setColor(color).run();
         return;
       }
     }
-    editor.chain().focus().setColor(color).run();
+    target.chain().focus().setColor(color).run();
   };
 
   /* Build a FormsSigner adapter from the app's signerManager */
@@ -2567,7 +2706,7 @@ Date: ${date} · Mood: ____
             onSave={() => handleSave(false)}
             handleDelete={handleDelete}
             onShare={handleShareClick}
-            editor={editor}
+            editor={formattingEditor}
             focusMode={focusMode}
             onToggleFocusMode={handleToggleFocusMode}
             isViewOnly={isViewOnly}
@@ -2663,28 +2802,30 @@ Date: ${date} · Mood: ____
             onReject={rejectProofread}
           />
         ) : (
-          <DocEditorSurface
-            value={md}
-            editor={editor}
-            layout={layout}
-            viewMode={pageViewMode}
-            mode={mode}
-            onChange={(value) => {
-              // Used by the split-mode markdown textarea
-              mdRef.current = value;
-              setMd(value);
-            }}
-            onToggleMode={() => setMode("edit")}
-            isMobile={isMobile}
-            canEdit={!isViewOnly}
-            commentsEnabled={commentsEnabled}
-            showComments={commentsEnabled && showComments}
-            onCloseComments={() => setShowComments(false)}
-            docEventId={activeVersion?.event.id ?? ""}
-            onCommentClick={(id) => { setActiveCommentId(id); setShowComments(true); }}
-            activeCommentId={activeCommentId}
-            onOpenPage={handleOpenPageLink}
-          />
+          <HeaderFooterEditingProvider value={headerFooterEditing}>
+            <DocEditorSurface
+              value={md}
+              editor={editor}
+              layout={layout}
+              viewMode={pageViewMode}
+              mode={mode}
+              onChange={(value) => {
+                // Used by the split-mode markdown textarea
+                mdRef.current = value;
+                setMd(value);
+              }}
+              onToggleMode={() => setMode("edit")}
+              isMobile={isMobile}
+              canEdit={!isViewOnly}
+              commentsEnabled={commentsEnabled}
+              showComments={commentsEnabled && showComments}
+              onCloseComments={() => setShowComments(false)}
+              docEventId={activeVersion?.event.id ?? ""}
+              onCommentClick={(id) => { setActiveCommentId(id); setShowComments(true); }}
+              activeCommentId={activeCommentId}
+              onOpenPage={handleOpenPageLink}
+            />
+          </HeaderFooterEditingProvider>
         )}
       </Paper>
 

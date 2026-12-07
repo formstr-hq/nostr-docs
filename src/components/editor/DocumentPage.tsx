@@ -4,46 +4,10 @@ import {
   blockStyleToCss,
   getBaseTypography,
   getPageDimensions,
-  type PageHeaderFooter,
   type PageLayout,
 } from "../../lib/docLayout";
+import { HeaderFooterBand } from "./HeaderFooterBand";
 import type { PageViewMode } from "../../lib/pageViewMode";
-
-function HeaderFooter({
-  slots,
-  position,
-}: {
-  slots: PageHeaderFooter;
-  position: "header" | "footer";
-}) {
-  const values = [slots.left, slots.center, slots.right];
-  if (values.every((value) => !value)) return null;
-
-  return (
-    <Box
-      sx={{
-        display: "flex",
-        gap: 2,
-        alignItems: "baseline",
-        flexShrink: 0,
-        fontSize: "0.72em",
-        letterSpacing: "0.01em",
-        color: "text.secondary",
-        pb: position === "header" ? 1 : 0,
-        mb: position === "header" ? 1.5 : 0,
-        mt: position === "footer" ? 1.5 : 0,
-        pt: position === "footer" ? 1 : 0,
-        borderBottom: position === "header" ? "1px solid" : "none",
-        borderTop: position === "footer" ? "1px solid" : "none",
-        borderColor: "divider",
-      }}
-    >
-      <Box sx={{ flex: 1, textAlign: "left" }}>{slots.left}</Box>
-      <Box sx={{ flex: 1, textAlign: "center" }}>{slots.center}</Box>
-      <Box sx={{ flex: 1, textAlign: "right" }}>{slots.right}</Box>
-    </Box>
-  );
-}
 
 /** Typography and block rules shared by both canvases. */
 function contentStyle(layout: PageLayout) {
@@ -80,11 +44,14 @@ export function DocumentPage({
   viewMode,
   children,
   contentRef,
+  pageIndex = 0,
 }: {
   layout: PageLayout;
   viewMode: PageViewMode;
   children: React.ReactNode;
   contentRef?: React.Ref<HTMLDivElement>;
+  /** 0-based page number, for header/footer variants and page fields. */
+  pageIndex?: number;
 }) {
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
@@ -141,6 +108,13 @@ export function DocumentPage({
         pl: margin(layout.margins.left),
       };
 
+  const marginSx = {
+    top: pagePadding.pt,
+    right: pagePadding.pr,
+    bottom: pagePadding.pb,
+    left: pagePadding.pl,
+  };
+
   return (
     <Box
       sx={{
@@ -171,11 +145,13 @@ export function DocumentPage({
           boxShadow: isDark
             ? "0 10px 32px rgba(0,0,0,0.45)"
             : "0 10px 32px rgba(15, 23, 42, 0.12)",
+          // Anchors empty header/footer bands in the margins.
+          position: "relative",
           ...pagePadding,
           ...typography,
         }}
       >
-        {layout.header && <HeaderFooter slots={layout.header} position="header" />}
+        <HeaderFooterBand band="header" pageIndex={pageIndex} marginSx={marginSx} />
         <Box
           data-pages-content
           ref={contentRef}
@@ -186,7 +162,7 @@ export function DocumentPage({
         >
           {children}
         </Box>
-        {layout.footer && <HeaderFooter slots={layout.footer} position="footer" />}
+        <HeaderFooterBand band="footer" pageIndex={pageIndex} marginSx={marginSx} />
       </Box>
     </Box>
   );

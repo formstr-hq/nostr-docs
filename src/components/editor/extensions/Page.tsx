@@ -28,7 +28,22 @@ export function PageCanvasProvider({
   );
 }
 
-function PageNodeView(_props: NodeViewProps) {
+/** 0-based index of this page among the doc's page sheets. */
+function pageIndexOf({ editor, getPos }: NodeViewProps): number {
+  try {
+    const pos = getPos();
+    if (typeof pos !== "number") return 0;
+    let index = 0;
+    editor.state.doc.forEach((child, offset) => {
+      if (offset < pos && child.type.name === "page") index += 1;
+    });
+    return index;
+  } catch {
+    return 0;
+  }
+}
+
+function PageNodeView(props: NodeViewProps) {
   const canvas = useContext(PageCanvasContext);
   if (!canvas || canvas.layout.canvasType !== "page") {
     return (
@@ -39,7 +54,11 @@ function PageNodeView(_props: NodeViewProps) {
   }
   return (
     <NodeViewWrapper className="page-section">
-      <DocumentPage layout={canvas.layout} viewMode={canvas.viewMode}>
+      <DocumentPage
+        layout={canvas.layout}
+        viewMode={canvas.viewMode}
+        pageIndex={pageIndexOf(props)}
+      >
         <NodeViewContent />
       </DocumentPage>
     </NodeViewWrapper>
@@ -70,7 +89,12 @@ export const Page = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(PageNodeView);
+    return ReactNodeViewRenderer(PageNodeView, {
+      // Header/footer bands have their own editors: the body editor must not
+      // handle their clicks, keys or selection.
+      stopEvent: ({ event }) =>
+        !!(event.target as Element | null)?.closest?.("[data-header-footer]"),
+    });
   },
 
   addStorage() {

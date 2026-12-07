@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import JSZip from "jszip";
 import {
   closeShareDialog,
+  editBandCell,
   editorSurface,
   loginAsGuest,
   save,
@@ -84,11 +85,6 @@ test("page layout, alignment, and page breaks survive save + reload", async ({
   await dialog.getByRole("spinbutton", { name: "Bottom", exact: true }).fill("0.8");
   await dialog.getByRole("spinbutton", { name: "Left", exact: true }).fill("0.9");
 
-  await dialog.getByRole("textbox", { name: "Header left", exact: true }).fill("ACME Inc");
-  await dialog.getByRole("textbox", { name: "Header center", exact: true }).fill("Confidential");
-  await dialog.getByRole("textbox", { name: "Header right", exact: true }).fill("2026");
-  await dialog.getByRole("textbox", { name: "Footer center", exact: true }).fill("Footer text");
-
   // Document-level title style: centered and larger, no inline HTML in the
   // Markdown body.
   await dialog
@@ -101,6 +97,18 @@ test("page layout, alignment, and page breaks survive save + reload", async ({
 
   await dialog.getByRole("button", { name: "Apply" }).click();
   await expect(dialog).toBeHidden();
+
+  // Header/footer are document content, edited in place on the page.
+  for (const [kind, cell, text] of [
+    ["header", 0, "ACME Inc"],
+    ["header", 1, "Confidential"],
+    ["header", 2, "2026"],
+    ["footer", 1, "Footer text"],
+  ] as const) {
+    await editBandCell(page, kind, cell);
+    await page.keyboard.type(text);
+  }
+  await page.keyboard.press("Escape");
 
   await expect(page.getByText("ACME Inc")).toBeVisible();
   await expect(page.getByText("Confidential")).toBeVisible();
@@ -258,11 +266,15 @@ test("view-only share exposes the owner's layout", async ({ page, browser }) => 
   await dialog.getByLabel("Canvas", { exact: true }).click();
   await page.getByRole("option", { name: "Page", exact: true }).click();
   await dialog.getByRole("spinbutton", { name: "Top", exact: true }).fill("0.5");
-  await dialog
-    .getByRole("textbox", { name: "Header left", exact: true })
-    .fill("Shared Header");
   await dialog.getByRole("button", { name: "Apply" }).click();
   await expect(dialog).toBeHidden();
+
+  // The header is document content, typed on the page in edit mode.
+  const edit = page.getByRole("button", { name: "Edit", exact: true });
+  if (await edit.isVisible()) await edit.click();
+  await editBandCell(page, "header", 0);
+  await page.keyboard.type("Shared Header");
+  await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Saved", { exact: true })).toBeVisible({

@@ -1,5 +1,9 @@
 import type { Element } from "@xmldom/xmldom";
-import { PAGE_SIZES, type PageLayout, type PageSize } from "../docLayout";
+import {
+  PAGE_SIZES,
+  type PageLayout,
+  type PageSize,
+} from "../docLayout";
 import type { OoxmlDocument } from "./body";
 import { DocxPackage } from "./package";
 import {
@@ -225,44 +229,10 @@ function pageSizeFor(
   return "A4";
 }
 
-function slotsFromText(text: string, position: "header" | "footer") {
-  const parts = text.split("\t").map((part) => part.trim()).filter(Boolean);
-  if (parts.length >= 3) {
-    return { left: parts[0], center: parts[1], right: parts.slice(2).join(" ") };
-  }
-  if (parts.length === 2) {
-    return { left: parts[0], right: parts[1] };
-  }
-  if (parts.length === 1) {
-    return position === "header"
-      ? { left: parts[0] }
-      : { center: parts[0] };
-  }
-  return undefined;
-}
-
-function slotsFromPart(
-  part: OoxmlHeaderFooterPart,
-  position: "header" | "footer",
-) {
-  if (part.paragraphs.length >= 2) {
-    if (position === "header") {
-      return {
-        left: part.paragraphs[0],
-        right: part.paragraphs.slice(1).join(" · "),
-      };
-    }
-    return { center: part.paragraphs.join(" · ") };
-  }
-  return slotsFromText(part.paragraphs[0] ?? part.text, position);
-}
-
 /**
- * Project the OOXML section/header/footer data into the app's PageLayout.
- *
- * The current PageLayout model only has text slots and page geometry; rich
- * header/footer blocks come later. The raw parts remain in the package, so this
- * projection is lossy only for the editor, not for the DOCX file.
+ * Project the OOXML section geometry (page size, orientation, margins) into
+ * the app's PageLayout. Headers/footers are imported as document content by
+ * ooxml/headerFooter.
  */
 export function pageSetupToLayout(
   setup: OoxmlPageSetup,
@@ -272,8 +242,6 @@ export function pageSetupToLayout(
   if (!section) return base;
   const width = section.widthTwips;
   const height = section.heightTwips;
-  const header = setup.headers.find((part) => part.text);
-  const footer = setup.footers.find((part) => part.text);
 
   return {
     ...base,
@@ -286,8 +254,8 @@ export function pageSetupToLayout(
       bottom: twipsToInches(section.margins?.bottomTwips, base.margins.bottom),
       left: twipsToInches(section.margins?.leftTwips, base.margins.left),
     },
-    header: header ? slotsFromPart(header, "header") : base.header,
-    footer: footer ? slotsFromPart(footer, "footer") : base.footer,
+    // Headers/footers are imported into the document itself (see
+    // ooxml/headerFooter); the layout keeps only page geometry.
   };
 }
 

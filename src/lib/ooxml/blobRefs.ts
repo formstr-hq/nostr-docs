@@ -37,6 +37,16 @@ export async function replaceEmbeddedImagesWithBlossom(
         };
       }
     }
+    // Header/footer bands keep their content in an attribute.
+    if (
+      (node.type === "pageHeader" || node.type === "pageFooter") &&
+      node.attrs?.content
+    ) {
+      return {
+        ...node,
+        attrs: { ...node.attrs, content: await visit(node.attrs.content as JSONContent) },
+      };
+    }
     if (!node.content) return node;
     return {
       ...node,

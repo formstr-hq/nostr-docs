@@ -1,0 +1,356 @@
+import { test, expect, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import JSZip from "jszip";
+import {
+  band,
+  closeShareDialog,
+  editBandCell,
+  editorSurface,
+  loginAsGuest,
+  save,
+  typeIntoEditor,
+  unlockAfterReload,
+} from "./helpers";
+
+/** The body editor's ProseMirror JSON (the document that is saved). */
+function bodyDoc(page: Page) {
+  return page.evaluate(() => {
+    const element = document.querySelector(".tiptap") as
+      | (HTMLElement & { editor?: { getJSON(): unknown } })
+      | null;
+    return JSON.stringify(element?.editor?.getJSON() ?? null);
+  });
+}
+
+async function newLetterhead(page: Page) {
+  await loginAsGuest(page);
+  await page.getByRole("button", { name: "All pages" }).click();
+  await page.getByRole("button", { name: "New page" }).first().click();
+  const picker = page.getByRole("dialog").filter({ hasText: "Start a new page" });
+  await picker.getByRole("button", { name: "Start with Letterhead" }).click();
+  await expect(page.getByText("NORTHWIND STUDIO").first()).toBeVisible({
+    timeout: 20_000,
+  });
+}
+
+test("letterhead header is editable in place, formatted, and saved with the document", async ({
+  page,
+}) => {
+  await newLetterhead(page);
+
+  // Click into the header and format it with the regular toolbar.
+  await editBandCell(page, "header", 0);
+  const editor = page.locator('[aria-label="header"]');
+  await expect(editor).toBeFocused();
+  await page.keyboard.type(" LTD");
+  await page.keyboard.press("Shift+Home");
+  await page.getByRole("button", { name: /^Bold/ }).click();
+  await page.getByRole("combobox", { name: "Font size" }).click();
+  await page.getByRole("option", { name: "14", exact: true }).click();
+  await expect(editor.locator("strong")).toHaveText("NORTHWIND STUDIO LTD");
+  await expect(editor.locator("span[style*='font-size: 14pt']")).toBeVisible();
+  // Page breaks are body-only; tables and images are allowed in headers.
+  await expect(page.getByRole("button", { name: "Page break" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Insert table" })).toBeVisible();
+
+  // Back in the body, the toolbar formats the body again.
+  await editorSurface(page).getByText("Dear Jordan").click();
+  await expect(page.getByRole("button", { name: "Page break" })).toBeVisible();
+
+  // The header lives in the document (same event as the body).
+  expect(await bodyDoc(page)).toContain('"type":"pageHeader"');
+
+  // A Markdown-source round trip re-parses the body from Markdown, which has
+  // no header/footer: they must survive it.
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Markdown source" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Visual editor" }).click();
+  await expect(band(page, "header").locator("strong")).toHaveText(
+    "NORTHWIND STUDIO LTD",
+  );
+
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page).toHaveURL(/\/doc\/naddr1/, { timeout: 20_000 });
+  await page.reload();
+  await unlockAfterReload(page);
+
+  await expect(band(page, "header").locator("strong")).toHaveText(
+    "NORTHWIND STUDIO LTD",
+    { timeout: 20_000 },
+  );
+  await expect(band(page, "header")).toContainText("hello@northwind.studio");
+  await expect(band(page, "footer")).toContainText("northwind.studio");
+  // Saved docs reopen in preview; the editor holds the stored document.
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  expect(await bodyDoc(page)).toContain('"type":"pageFooter"');
+});
+
+test("an empty header can be added from the page margin", async ({ page }) => {
+  await loginAsGuest(page);
+  await editorSurface(page).click();
+  await page.keyboard.type("Body text");
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Page view" }).click();
+
+  // An empty band is only a hint in the margin: it must not make the page
+  // taller or scrollable.
+  await expect(band(page, "header")).toBeAttached();
+  const overflow = await page.locator("[data-pages-page]").first().evaluate((sheet) => {
+    const wrapper = sheet.parentElement!;
+    return wrapper.scrollHeight - wrapper.clientHeight;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+
+  await editBandCell(page, "header", 2);
+  await page.keyboard.type("Draft v2");
+  // Editing keeps header proportions (no body-editor min-height).
+  const height = await band(page, "header").evaluate(
+    (el) => el.getBoundingClientRect().height,
+  );
+  expect(height).toBeLessThan(60);
+  await page.keyboard.press("Escape");
+
+  await expect(band(page, "header")).toContainText("Draft v2");
+  const body = page.locator("[data-pages-content]").first();
+  await expect(body).toContainText("Body text");
+  await expect(body).not.toContainText("Draft v2");
+});
+
+test("page numbers and a different first page, on screen and in exports", async ({
+  page,
+}) => {
+  await newLetterhead(page);
+
+  // Footer: "Page N of M" with live fields.
+  await editBandCell(page, "footer", 2);
+  await page.keyboard.type("Page ");
+  await page.getByRole("button", { name: "Insert the page number" }).click();
+  await page.keyboard.type(" of ");
+  await page.getByRole("button", { name: "Insert the number of pages" }).click();
+  await page.keyboard.press("Escape");
+  await expect(band(page, "footer")).toContainText("Page 1 of 1");
+
+  // A second page: its footer counts on.
+  await editorSurface(page).getByText("Sincerely,").click();
+  await page.getByRole("button", { name: "Add page" }).click();
+  await expect(page.locator("[data-pages-page]")).toHaveCount(2);
+  await expect(band(page, "footer", 0)).toContainText("Page 1 of 2");
+  await expect(band(page, "footer", 1)).toContainText("Page 2 of 2");
+
+  // Different first page: page 1 gets its own header, page 2 keeps the default.
+  await editBandCell(page, "header", 0, 0);
+  await page.getByLabel("Different first page").click();
+  await expect(page.getByLabel("Different first page")).toBeChecked();
+  await page.keyboard.type("Cover");
+  await page.keyboard.press("Escape");
+  await expect(band(page, "header", 0)).toHaveAttribute("data-variant", "first");
+  await expect(band(page, "header", 0)).toContainText("Cover");
+  await expect(band(page, "header", 1)).toHaveAttribute("data-variant", "default");
+  await expect(band(page, "header", 1)).toContainText("NORTHWIND STUDIO");
+  await expect(band(page, "footer", 1)).toContainText("Page 2 of 2");
+
+  // HTML export: one section per page, each with its own header and numbers.
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const htmlDownload = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /HTML/ }).click();
+  const html = await readFile(await (await htmlDownload).path(), "utf8");
+  const sections = html.split('<section class="pages-page">').slice(1);
+  expect(sections).toHaveLength(2);
+  expect(sections[0]).toContain("Cover");
+  expect(sections[0]).not.toContain("NORTHWIND STUDIO</");
+  // Like Word, "different first page" gives page 1 its own (blank) footer.
+  expect(sections[0]).not.toContain("data-page-field");
+  // The hidden header/footer nodes never leak into the body.
+  expect(html).not.toContain("data-page-header");
+  expect(sections[1]).toContain("NORTHWIND STUDIO");
+  expect(sections[1]).toMatch(/data-page-field="page"[^>]*>2</);
+  expect(sections[1]).toMatch(/data-page-field="pages"[^>]*>2</);
+
+  // Word export: real header parts, a first-page variant and PAGE fields.
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const docxDownload = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /Word/ }).click();
+  const zip = await JSZip.loadAsync(await readFile(await (await docxDownload).path()));
+  const documentXml = await zip.file("word/document.xml")!.async("string");
+  expect(documentXml).toContain("<w:titlePg");
+  expect(documentXml).toMatch(/w:headerReference[^>]*w:type="first"/);
+  const parts = await Promise.all(
+    Object.keys(zip.files)
+      .filter((name) => /^word\/(header|footer)\d+\.xml$/.test(name))
+      .map((name) => zip.file(name)!.async("string")),
+  );
+  const all = parts.join("\n");
+  expect(all).toContain("Cover");
+  expect(all).toContain("NORTHWIND STUDIO");
+  expect(all).toMatch(/PAGE/);
+  expect(all).toMatch(/NUMPAGES/);
+});
+
+test("a collaborator's header edit syncs live, like the body", async ({
+  page,
+  browser,
+}) => {
+  // Owner: page canvas, saved, shared with an open edit link.
+  await loginAsGuest(page);
+  await typeIntoEditor(page, `# Shared header ${Date.now()}\n\nbody`);
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Page view" }).click();
+  await save(page);
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
+  await dialog.getByRole("switch", { name: "Can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+  await dialog.getByRole("button", { name: "Generate Link" }).click();
+  await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
+  await closeShareDialog(page);
+  const shareLink = page.url();
+
+  // Collaborator opens the link in the visual editor.
+  const context = await browser.newContext();
+  const collaborator = await context.newPage();
+  await loginAsGuest(collaborator);
+  await collaborator.goto(shareLink);
+  await unlockAfterReload(collaborator);
+  await expect(collaborator.getByText("Shared page · edit access")).toBeVisible({
+    timeout: 20_000,
+  });
+  for (const p of [page, collaborator]) {
+    await expect(p.getByText(/Connecting/)).toBeHidden({ timeout: 20_000 });
+    await p.getByRole("button", { name: "More actions" }).click();
+    await p.getByRole("menuitem", { name: "Visual editor" }).click();
+  }
+
+  // The collaborator writes the header; the owner sees it without saving.
+  await editBandCell(collaborator, "header", 1);
+  await collaborator.keyboard.type("Edited together");
+  await expect(band(page, "header")).toContainText("Edited together", {
+    timeout: 15_000,
+  });
+
+  await context.close();
+});
+
+test("Word headers import with variants, fields and images, and edits write back", async ({
+  page,
+}, testInfo) => {
+  const {
+    Document,
+    Footer,
+    Header,
+    ImageRun,
+    Packer,
+    PageNumber,
+    Paragraph,
+    TextRun,
+  } = await import("docx");
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const source = new Document({
+    sections: [
+      {
+        properties: { titlePage: true },
+        headers: {
+          default: new Header({
+            children: [
+              new Paragraph({
+                children: [
+                  new TextRun({ text: "Acme Header", bold: true }),
+                  new ImageRun({ data: png, transformation: { width: 40, height: 20 }, type: "png" }),
+                ],
+              }),
+            ],
+          }),
+          first: new Header({ children: [new Paragraph("Cover Header")] }),
+        },
+        footers: {
+          default: new Footer({
+            children: [
+              new Paragraph({
+                children: [
+                  new TextRun("Page "),
+                  new TextRun({ children: [PageNumber.CURRENT] }),
+                  new TextRun(" of "),
+                  new TextRun({ children: [PageNumber.TOTAL_PAGES] }),
+                ],
+              }),
+            ],
+          }),
+        },
+        children: [new Paragraph("Imported body text")],
+      },
+    ],
+  });
+  const sourceBytes = await Packer.toBuffer(source);
+  const sourceZip = await JSZip.loadAsync(sourceBytes);
+  const path = testInfo.outputPath("headers.docx");
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(path, sourceBytes);
+
+  await loginAsGuest(page);
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await page.getByRole("menuitem", { name: /Import pages/ }).click();
+  const importDialog = page.getByRole("dialog").filter({ hasText: "Import pages" });
+  await importDialog.getByLabel("Choose Markdown or zip files").setInputFiles([path]);
+  await importDialog.getByRole("button", { name: "Import 1 page" }).click();
+  await expect(importDialog.getByText("Imported 1 page.")).toBeVisible({ timeout: 30_000 });
+  await importDialog.getByRole("button", { name: "View pages" }).click();
+  await page.getByText("Imported body text", { exact: false }).first().click();
+  await expect(page.locator("[data-pages-page]").first()).toBeVisible({ timeout: 20_000 });
+
+  // Page 1: Word's first-page header; its footer is blank (no first footer).
+  await expect(band(page, "header", 0)).toHaveAttribute("data-variant", "first");
+  await expect(band(page, "header", 0)).toContainText("Cover Header");
+  await expect(page.locator('[data-header-footer="footer"]')).toHaveCount(0);
+
+  // A second page shows the default header (bold text + logo) and the fields.
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Visual editor" }).click();
+  await editorSurface(page).getByText("Imported body text").click();
+  await page.getByRole("button", { name: "Add page" }).click();
+  await expect(page.locator("[data-pages-page]")).toHaveCount(2);
+  const defaultHeader = band(page, "header", 1);
+  await expect(defaultHeader).toHaveAttribute("data-variant", "default");
+  await expect(defaultHeader.locator("strong")).toHaveText("Acme Header");
+  await expect(defaultHeader.locator("img")).toHaveCount(1);
+  // (In edit mode page 1's blank footer is an "Add footer" target.)
+  await expect(band(page, "footer", 1)).toContainText("Page 2 of 2");
+
+  // Edit only the default header, then export through the original package.
+  await defaultHeader.locator("strong").click();
+  await expect(page.locator('[aria-label="header"][contenteditable="true"]')).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" edited");
+  await page.keyboard.press("Escape");
+  await expect(defaultHeader).toContainText("edited");
+
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Export/ }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /Word/ }).click();
+  const zip = await JSZip.loadAsync(await readFile(await (await download).path()));
+  const documentXml = await zip.file("word/document.xml")!.async("string");
+  expect(documentXml).toContain("<w:titlePg");
+  const partTexts = async (z: JSZip) =>
+    Object.fromEntries(
+      await Promise.all(
+        Object.keys(z.files)
+          .filter((name) => /^word\/(header|footer)\d+\.xml$/.test(name))
+          .map(async (name) => [name, await z.file(name)!.async("string")] as const),
+      ),
+    );
+  const before = await partTexts(sourceZip);
+  const after = await partTexts(zip);
+  const edited = Object.keys(after).filter((name) => after[name] !== before[name]);
+  // Only the default header changed; it keeps its logo and gains the edit.
+  expect(edited).toHaveLength(1);
+  expect(after[edited[0]]).toContain("Acme Header");
+  expect(after[edited[0]]).toContain("edited");
+  expect(after[edited[0]]).toContain("<w:drawing>");
+  expect(Object.values(after).some((xml) => xml.includes("Cover Header"))).toBe(true);
+  expect(Object.values(after).some((xml) => /PAGE/.test(xml))).toBe(true);
+});

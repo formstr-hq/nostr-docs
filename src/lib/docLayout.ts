@@ -1,3 +1,5 @@
+import type { JSONContent } from "@tiptap/core";
+
 /**
  * Document layout + style model.
  *
@@ -24,10 +26,48 @@ export type PageMargin = "top" | "right" | "bottom" | "left";
 export type TextAlign = "left" | "center" | "right" | "justify";
 export type CanvasMode = "notes" | "page";
 
-export interface PageHeaderFooter {
-  left?: string;
-  center?: string;
-  right?: string;
+export const HEADER_FOOTER_SLOTS = ["left", "center", "right"] as const;
+export type HeaderFooterSlot = (typeof HEADER_FOOTER_SLOTS)[number];
+
+/**
+ * Running header/footer: up to three rich slots on one line (left, center,
+ * right), repeated on every page. Each slot is a small ProseMirror doc, so it
+ * takes the same inline formatting as the body (fonts, sizes, colour, bold).
+ */
+export type PageHeaderFooter = Partial<Record<HeaderFooterSlot, JSONContent>>;
+
+/** A one-paragraph slot doc holding plain text. */
+export function slotDocFromText(text: string): JSONContent {
+  const trimmed = text.trim();
+  return {
+    type: "doc",
+    content: [
+      trimmed
+        ? { type: "paragraph", content: [{ type: "text", text: trimmed }] }
+        : { type: "paragraph" },
+    ],
+  };
+}
+
+/** Build a header/footer from plain-text slots (templates, DOCX import). */
+export function headerFooterFromText(
+  slots: Partial<Record<HeaderFooterSlot, string>> | undefined,
+): PageHeaderFooter | undefined {
+  if (!slots) return undefined;
+  const result: PageHeaderFooter = {};
+  for (const key of HEADER_FOOTER_SLOTS) {
+    const text = slots[key]?.trim();
+    if (text) result[key] = slotDocFromText(text);
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function slotHasContent(doc: JSONContent): boolean {
+  if (doc.type === "text") return !!doc.text?.trim();
+  if (doc.type !== "doc" && doc.type !== "paragraph" && doc.type !== "hardBreak") {
+    return true; // images and other non-text content count as content
+  }
+  return (doc.content ?? []).some(slotHasContent);
 }
 
 /** Style applied to one semantic block type (h1/h2/p/…). */
@@ -149,14 +189,30 @@ function optionalNumber(
   return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
 }
 
-function cleanHeaderFooter(
-  value: PageHeaderFooter | undefined,
-): PageHeaderFooter | undefined {
-  if (!value) return undefined;
+/**
+ * Keep non-empty slots. Plain-text slots (layouts saved before rich headers)
+ * are upgraded to slot docs.
+ */
+function cleanHeaderFooter(value: unknown): PageHeaderFooter | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
   const cleaned: PageHeaderFooter = {};
-  for (const key of ["left", "center", "right"] as const) {
-    const text = value[key];
-    if (typeof text === "string" && text.trim()) cleaned[key] = text.trim();
+  for (const key of HEADER_FOOTER_SLOTS) {
+    const slot = raw[key];
+    if (typeof slot === "string") {
+      if (slot.trim()) cleaned[key] = slotDocFromText(slot);
+      continue;
+    }
+    const doc = slot as JSONContent | undefined;
+    if (
+      doc &&
+      typeof doc === "object" &&
+      doc.type === "doc" &&
+      Array.isArray(doc.content) &&
+      slotHasContent(doc)
+    ) {
+      cleaned[key] = doc;
+    }
   }
   return Object.keys(cleaned).length > 0 ? cleaned : undefined;
 }

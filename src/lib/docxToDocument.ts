@@ -9,6 +9,11 @@ import { resolveImageBlocks } from "./ooxml/images";
 import { ooxmlToRichDocument } from "./ooxml/rich";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
 import { pageSetupToLayout, parsePageSetup, applyLayoutToSection } from "./ooxml/sections";
+import { importHeaderFooters, type BandSource } from "./ooxml/headerFooter";
+import { writeBandsToPackage, type BandForExport } from "./ooxml/headerFooterWriter";
+import { fetchEncryptedBytes } from "./encryptedBlob";
+import { dataUrlToBytes } from "./base64";
+import { PAGE_FOOTER, PAGE_HEADER, type BandVariant } from "./headerFooterDoc";
 
 export interface DocxImportResult {
   doc: JSONContent;
@@ -57,7 +62,26 @@ export async function docxToRichDocument(
   const documentXml = await pkg.text("word/document.xml");
   const parsed = parseDocumentXml(documentXml);
   await resolveImageBlocks(parsed, pkg);
-  const doc = ooxmlToRichDocument(parsed);
+  const body = ooxmlToRichDocument(parsed);
+  // Headers/footers (every variant Word shows) are document content: band
+  // nodes carrying their source part, so untouched ones export unchanged.
+  const bands = await importHeaderFooters(pkg);
+  const bandNode = (band: (typeof bands)[number]): JSONContent => ({
+    type: band.kind === "header" ? PAGE_HEADER : PAGE_FOOTER,
+    attrs: {
+      variant: band.variant,
+      content: band.content,
+      source: { partName: band.partName, fingerprint: band.fingerprint },
+    },
+  });
+  const doc: JSONContent = {
+    ...body,
+    content: [
+      ...bands.filter((band) => band.kind === "header").map(bandNode),
+      ...(body.content ?? []),
+      ...bands.filter((band) => band.kind === "footer").map(bandNode),
+    ],
+  };
   const setup = await parsePageSetup(pkg);
   const layout = pageSetupToLayout(setup, {
     ...DEFAULT_PAGE_LAYOUT,
@@ -80,6 +104,72 @@ export async function docxToRichDocument(
   };
 }
 
+/** Header/footer band nodes of a rich doc (top level or inside pages). */
+function bandsForExport(doc: JSONContent): BandForExport[] {
+  const bands: BandForExport[] = [];
+  const visit = (nodes: JSONContent[] | undefined) => {
+    for (const node of nodes ?? []) {
+      if (node.type === "page") {
+        visit(node.content);
+        continue;
+      }
+      if (node.type !== PAGE_HEADER && node.type !== PAGE_FOOTER) continue;
+      const kind = node.type === PAGE_HEADER ? "header" : "footer";
+      const variant = (node.attrs?.variant as BandVariant) ?? "default";
+      if (bands.some((band) => band.kind === kind && band.variant === variant)) continue;
+      bands.push({
+        kind,
+        variant,
+        content: node.attrs?.content ?? { type: "doc", content: [{ type: "paragraph" }] },
+        source: (node.attrs?.source as BandSource | null) ?? null,
+      });
+    }
+  };
+  visit(doc.content);
+  return bands;
+}
+
+/** Bytes (and size, when the browser can tell) of a header/footer image. */
+async function loadBandImage(attrs: Record<string, unknown>) {
+  const src = String(attrs.src ?? "");
+  if (!src) return null;
+  try {
+    let data: Uint8Array;
+    let mimeType = String(attrs.mimeType ?? "image/png");
+    if (src.startsWith("data:")) {
+      const decoded = dataUrlToBytes(src);
+      data = decoded.bytes;
+      mimeType = decoded.mimeType;
+    } else if (attrs.decryptionKey && attrs.decryptionNonce) {
+      data = await fetchEncryptedBytes({
+        src,
+        decryptionKey: String(attrs.decryptionKey),
+        decryptionNonce: String(attrs.decryptionNonce),
+      } as Parameters<typeof fetchEncryptedBytes>[0]);
+    } else {
+      const response = await fetch(src);
+      if (!response.ok) return null;
+      data = new Uint8Array(await response.arrayBuffer());
+    }
+    let width: number | undefined;
+    let height: number | undefined;
+    if (typeof createImageBitmap === "function") {
+      try {
+        const bitmap = await createImageBitmap(new Blob([data as BlobPart], { type: mimeType }));
+        width = bitmap.width;
+        height = bitmap.height;
+        bitmap.close();
+      } catch {
+        // Size stays unknown; the writer falls back to the node's attributes.
+      }
+    }
+    return { data, mimeType, width, height };
+  } catch (error) {
+    console.warn("DOCX export: could not load a header/footer image", error);
+    return null;
+  }
+}
+
 /**
  * Write an edited rich document back into its original DOCX package. The body
  * is rebuilt from editable paragraphs/tables; raw `ooxmlBlock` nodes are
@@ -95,6 +185,7 @@ export async function richDocumentToDocxBlob(
   const parsed = parseDocumentXml(await pkg.text("word/document.xml"));
   applyRichDocumentToOoxml(parsed, doc);
   if (layout) applyLayoutToSection(parsed, layout);
+  await writeBandsToPackage(pkg, parsed, bandsForExport(doc), loadBandImage);
   pkg.setText("word/document.xml", serializeDocumentXml(parsed));
   const bytes = await pkg.save();
   const buffer = bytes.buffer.slice(

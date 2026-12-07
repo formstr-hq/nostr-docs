@@ -1,6 +1,18 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DEFAULT_PAGE_LAYOUT } from "../src/lib/docLayout";
+import { bandText } from "../src/lib/headerFooterDoc";
+import { importHeaderFooters } from "../src/lib/ooxml/headerFooter";
+import { writeBandsToPackage } from "../src/lib/ooxml/headerFooterWriter";
+
+/** Data-URL images (as produced by the importer) for the band writer. */
+async function loadDataUrlImage(attrs: Record<string, unknown>) {
+  const src = String(attrs.src ?? "");
+  const match = src.match(/^data:([^;,]+);base64,(.*)$/);
+  if (!match) return null;
+  return { data: new Uint8Array(Buffer.from(match[2], "base64")), mimeType: match[1] };
+}
+
 import { DocxPackage } from "../src/lib/ooxml/package";
 import {
   parseDocumentXml,
@@ -96,8 +108,72 @@ for (const fixture of fixtures) {
   const setup = await parsePageSetup(pkg);
   const layout = pageSetupToLayout(setup, DEFAULT_PAGE_LAYOUT);
   console.log(
-    `page: ${layout.pageSize} ${layout.orientation} margins=${JSON.stringify(layout.margins)} header=${JSON.stringify(layout.header ?? null)} footer=${JSON.stringify(layout.footer ?? null)}`,
+    `page: ${layout.pageSize} ${layout.orientation} margins=${JSON.stringify(layout.margins)}`,
   );
+
+  // Headers/footers: imported as rich bands, every variant Word shows.
+  const bands = await importHeaderFooters(pkg);
+  console.log(
+    `bands: ${
+      bands.length === 0
+        ? "none"
+        : bands
+            .map((band) => `${band.kind}/${band.variant}=${JSON.stringify(bandText(band.content).replace(/\s+/g, " ").trim().slice(0, 50))}`)
+            .join(" ")
+    }`,
+  );
+  if (bands.length > 0) {
+    const forExport = bands.map((band) => ({
+      kind: band.kind,
+      variant: band.variant,
+      content: band.content,
+      source: { partName: band.partName, fingerprint: band.fingerprint },
+    }));
+    // Untouched bands: every part stays byte-identical.
+    const untouched = await pkg.clone();
+    const untouchedDoc = parseDocumentXml(beforeXml);
+    await writeBandsToPackage(untouched, untouchedDoc, forExport, loadDataUrlImage);
+    untouched.setText("word/document.xml", serializeDocumentXml(untouchedDoc));
+    const untouchedDiffs = await compareParts(pkg, untouched);
+    console.log(
+      `bands untouched: ${untouchedDiffs.length === 0 ? "LOSSLESS" : `CHANGED ${untouchedDiffs.join(", ")}`}`,
+    );
+    // Edited band: only its part changes, and it carries the edit.
+    const edited = await pkg.clone();
+    const editedDoc = parseDocumentXml(beforeXml);
+    const firstIndex = forExport.findIndex((band) => band.source.partName);
+    const first = forExport[firstIndex];
+    const rest = forExport.filter((_, index) => index !== firstIndex);
+    const editedBand = {
+      ...first,
+      content: {
+        type: "doc",
+        content: [
+          ...(first.content.content ?? []),
+          { type: "paragraph", content: [{ type: "text", text: "Band edit" }] },
+        ],
+      },
+    };
+    await writeBandsToPackage(edited, editedDoc, [editedBand, ...rest], loadDataUrlImage);
+    edited.setText("word/document.xml", serializeDocumentXml(editedDoc));
+    const editedDiffs = (await compareParts(pkg, edited)).filter(
+      (part) => !part.endsWith(".rels") && !part.startsWith("extra word/media/"),
+    );
+    const editedXml = edited.hasPart(first.source.partName)
+      ? await edited.text(first.source.partName)
+      : "";
+    const reimported = (await importHeaderFooters(edited)).find(
+      (band) => band.kind === first.kind && band.variant === first.variant,
+    );
+    const ok =
+      editedDiffs.length === 1 &&
+      editedDiffs[0] === first.source.partName &&
+      editedXml.includes("Band edit") &&
+      bandText(reimported?.content).includes("Band edit");
+    console.log(
+      `band edit (${first.kind}/${first.variant}): ${ok ? "OK" : `FAILED ${editedDiffs.join(", ")}`}`,
+    );
+  }
 
   let editableParagraph: OoxmlParagraph | undefined = parsed.blocks.find(
     (b): b is OoxmlParagraph =>

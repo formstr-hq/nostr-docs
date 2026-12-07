@@ -1442,7 +1442,8 @@ export function EditorToolbar({
               </ButtonBase>
             </Tooltip>
 
-            {/* Table */}
+            {/* Table (body only: header/footer slots have no tables) */}
+            {"insertTable" in editor.commands && (
             <Tooltip title="Insert table">
               <IconButton
                 size="small"
@@ -1459,6 +1460,7 @@ export function EditorToolbar({
                 <TableChartIcon sx={{ fontSize: 18 }} />
               </IconButton>
             </Tooltip>
+            )}
             {isInTable && (
               <>
                 <Tooltip title="Table options">
@@ -1592,7 +1594,8 @@ export function EditorToolbar({
               </>
             )}
 
-            {/* Page break */}
+            {/* Page break (body only) */}
+            {"setPageBreak" in editor.commands && (
             <Tooltip title="Page break">
               <IconButton
                 size="small"
@@ -1603,6 +1606,7 @@ export function EditorToolbar({
                 <InsertPageBreakIcon sx={{ fontSize: 18 }} />
               </IconButton>
             </Tooltip>
+            )}
 
             <Divider orientation="vertical" flexItem sx={{ mx: 0.25, borderColor: (t) => alpha(t.palette.text.primary, 0.08) }} />
 

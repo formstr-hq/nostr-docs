@@ -25,7 +25,6 @@ import {
   normalizePageLayout,
   type BlockStyle,
   type DocumentStyles,
-  type PageHeaderFooter,
   type PageLayout,
   type PageMargin,
   type PageSize,
@@ -37,12 +36,6 @@ const MARGIN_FIELDS: { key: PageMargin; label: string }[] = [
   { key: "right", label: "Right" },
   { key: "bottom", label: "Bottom" },
   { key: "left", label: "Left" },
-];
-
-const SLOT_FIELDS: { key: keyof PageHeaderFooter; label: string }[] = [
-  { key: "left", label: "Left" },
-  { key: "center", label: "Center" },
-  { key: "right", label: "Right" },
 ];
 
 const STYLE_ROWS: { key: keyof DocumentStyles; label: string }[] = [
@@ -65,53 +58,6 @@ const WEIGHT_OPTIONS = [
   { value: 700, label: "Bold" },
   { value: 800, label: "Extra bold" },
 ];
-
-function SlotEditor({
-  title,
-  value,
-  onChange,
-}: {
-  title: string;
-  value: PageHeaderFooter | undefined;
-  onChange: (next: PageHeaderFooter | undefined) => void;
-}) {
-  const update = (key: keyof PageHeaderFooter, text: string) => {
-    const next: PageHeaderFooter = { ...(value ?? {}), [key]: text };
-    onChange(normalizeSlots(next));
-  };
-
-  return (
-    <Box>
-      <Typography
-        variant="caption"
-        sx={{ fontWeight: 700, color: "text.secondary", textTransform: "uppercase", letterSpacing: "0.06em" }}
-      >
-        {title}
-      </Typography>
-      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 1, mt: 0.75 }}>
-        {SLOT_FIELDS.map(({ key, label }) => (
-          <TextField
-            key={key}
-            size="small"
-            label={`${title} ${label.toLowerCase()}`}
-            value={value?.[key] ?? ""}
-            onChange={(event) => update(key, event.target.value)}
-            inputProps={{ maxLength: 120 }}
-          />
-        ))}
-      </Box>
-    </Box>
-  );
-}
-
-function normalizeSlots(value: PageHeaderFooter): PageHeaderFooter | undefined {
-  const next: PageHeaderFooter = {};
-  for (const { key } of SLOT_FIELDS) {
-    const text = value[key]?.trim();
-    if (text) next[key] = text;
-  }
-  return Object.keys(next).length > 0 ? next : undefined;
-}
 
 export function PageSetupDialog({
   open,
@@ -395,16 +341,20 @@ export function PageSetupDialog({
 
         <Divider />
 
-        <SlotEditor
-          title="Header"
-          value={draft.header}
-          onChange={(header) => setDraft((current) => ({ ...current, header }))}
-        />
-        <SlotEditor
-          title="Footer"
-          value={draft.footer}
-          onChange={(footer) => setDraft((current) => ({ ...current, footer }))}
-        />
+        <Box>
+          <Typography
+            variant="caption"
+            sx={{ fontWeight: 700, color: "text.secondary", textTransform: "uppercase", letterSpacing: "0.06em" }}
+          >
+            Header &amp; footer
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, fontSize: "0.8rem" }}>
+            They're part of the document: in the Page canvas, click the top or
+            bottom of any page to edit them like the body (text, images,
+            tables), add page numbers, or use a different first page or
+            different odd and even pages.
+          </Typography>
+        </Box>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
         <Button onClick={onClose}>Cancel</Button>
