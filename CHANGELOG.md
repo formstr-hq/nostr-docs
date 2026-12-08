@@ -1,3 +1,20 @@
+# 1.1.0
+- Real documents: switch any page to a page view with paper-sized sheets, page setup (size, orientation, margins, text styles), page breaks and an Add page button. Notes stay a continuous canvas, and page view fits phone screens
+- Templates to start from: résumé, letterhead, cover letter, invoice, project brief, meeting notes, daily and weekly planners, journal and journal index
+- Headers and footers on every page, with fields for page number, page count, date, time, title and author, plus different first page and odd/even pages. They carry through to PDF and Word exports
+- Word (.docx) import and export: headers, footers, tables, images and page setup come across, and documents go back out as .docx or PDF
+- Two-column layouts, editable accent colours, and links between your pages
+- Pasting plain text now formats it as Markdown
+- An Apps entry to jump between Form* apps
+- Delete pages straight from their cards
+- Large pages, imported Word files and their images are stored encrypted on Blossom instead of inside events
+- Personal Markdown pages become rich documents when you save them
+- Version history has been removed
+- Fix: proofreading suggestions are parsed safely, closing an injection hole
+- Fix: live collaboration now checks edit access and collaborator identity, and the editor stays read-only until a live session has connected
+- Fix: the first save of a new draft is always kept
+- Fix: page setup and inline font changes take effect immediately
+
 # 1.0.0
 - Multi-writer sharing: turn a page into a live, collaborative document. Invite specific editors, or open it up so anyone with the link can edit — and watch changes appear as they're typed
 - Custom fonts: upload your own font files (.woff2, .woff, .ttf, .otf) and use them in any page
