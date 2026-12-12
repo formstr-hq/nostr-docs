@@ -156,7 +156,7 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const { user } = useUser();
   const { relays } = useRelays();
-  const { servers: blossomServers } = useBlossomServers();
+  const { servers: blossomServers, requireUploadServers } = useBlossomServers();
   const [documents, setDocuments] = useState<Map<string, DocumentHistory>>(
     new Map(),
   );
@@ -499,6 +499,7 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
       const prepared = await prepareRichDocumentForStorage(canonicalDoc, {
         ooxml,
         servers: blossomServers,
+        requireServers: requireUploadServers,
         localOnly: !publish,
       });
       const canonicalContent = prepared.content;
@@ -557,7 +558,7 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
 
       return address;
     },
-    [relays, addDocument, blossomServers],
+    [relays, addDocument, blossomServers, requireUploadServers],
   );
 
   // Hydrate visited pages from IndexedDB on mount so they survive a reload.

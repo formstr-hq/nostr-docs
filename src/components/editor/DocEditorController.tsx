@@ -809,7 +809,7 @@ export function DocumentEditorController({
     rect: DOMRect;
   } | null>(null);
 
-  const { servers: blossomServers } = useBlossomServers();
+  const { servers: blossomServers, requireUploadServers } = useBlossomServers();
 
   // Each in-flight upload gets a unique entry so multiple concurrent uploads
   // are all visible and the button stays disabled until all finish.
@@ -2149,8 +2149,15 @@ Date: ${date} · Mood: ____
     const target = formattingEditor ?? editor;
     if (!target) return;
 
-    if (blossomServers.length === 0) {
-      setToast({ open: true, message: "No blossom servers configured", severity: "error" });
+    let uploadServers: string[];
+    try {
+      uploadServers = await requireUploadServers();
+    } catch (err) {
+      setToast({
+        open: true,
+        message: err instanceof Error ? err.message : "Choose a storage server first",
+        severity: "error",
+      });
       return;
     }
 
@@ -2160,7 +2167,7 @@ Date: ${date} · Mood: ____
     try {
       const { encryptedData, decryptionKey, decryptionNonce, x } =
         await encryptFile(file);
-      const url = await uploadToBlossom(blossomServers, encryptedData, x);
+      const url = await uploadToBlossom(uploadServers, encryptedData, x);
 
       // Move cursor to end of current selection first — prevents replacing a
       // selected file node when the user uploads another while one is selected.
@@ -2489,6 +2496,7 @@ Date: ${date} · Mood: ____
         const prepared = await prepareRichDocumentForStorage(docToSave, {
           ooxml: sourcePackageRef.current,
           servers: blossomServers,
+          requireServers: requireUploadServers,
           localOnly: isLocalOnly || (isDraft && draftLocalOnly),
           previous: bodyManifestRef.current,
           blossomKey: blossomKeyRef.current,

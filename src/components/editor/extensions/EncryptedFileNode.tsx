@@ -58,7 +58,8 @@ function EncryptedFileNodeView({ node, editor, updateAttributes, deleteNode, sel
   const { src, decryptionKey, decryptionNonce, mimeType, filename, x, width } =
     node.attrs as EncryptedFileAttrs & { x?: string; width?: number | null };
 
-  const { servers: blossomServers } = useBlossomServers();
+  // Delete from every server the file may be on, not only the chosen one.
+  const { allServers: blossomServers } = useBlossomServers();
   const { blobUrl, loading, error, renderAs, mimeMismatch } = useDecryptedBlob({
     src, decryptionKey, decryptionNonce, mimeType, filename,
   });

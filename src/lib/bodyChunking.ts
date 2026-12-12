@@ -4,8 +4,7 @@ import { bytesToHex, hexToBytes } from "nostr-tools/utils";
 import { sha256Hex } from "../utils/fileEncryption";
 import {
   fetchEncryptedBytes,
-  uploadEncryptedBytes,
-  type EncryptedBlobRef,
+  uploadEncryptedMany,
 } from "./encryptedBlob";
 import {
   parseDocumentContent,
@@ -21,9 +20,14 @@ import {
 /** Keep inline while the serialized envelope is comfortably below relay caps. */
 export const INLINE_ENVELOPE_LIMIT = 72_000;
 
-const CHUNK_MIN = 16 * 1024;
-const CHUNK_MAX = 256 * 1024;
-const CHUNK_MASK = 0xffff; // ~64 KiB average with a content-defined boundary
+/**
+ * A body up to this size is stored as ONE blob; only bigger bodies are split
+ * into chunks (each at most this size), as Formstr Sheets does.
+ */
+export const SINGLE_BLOB_MAX = 1024 * 1024;
+const CHUNK_MIN = 256 * 1024;
+const CHUNK_MAX = SINGLE_BLOB_MAX;
+const CHUNK_MASK = 0x3ffff; // a content-defined boundary ~256 KiB past CHUNK_MIN
 
 export interface PreparedRichDocument {
   content: string;
@@ -46,6 +50,7 @@ function titleAndPreview(doc: JSONContent): { title: string; preview: string } {
  * chunks that actually changed.
  */
 export function chunkBytes(bytes: Uint8Array): Uint8Array[] {
+  if (bytes.byteLength <= SINGLE_BLOB_MAX) return [bytes];
   const chunks: Uint8Array[] = [];
   let start = 0;
   let hash = 0;
@@ -92,6 +97,11 @@ export async function prepareRichDocumentForStorage(
   options: {
     ooxml?: OoxmlSource;
     servers: string[];
+    /**
+     * Called when the body must go to Blossom but `servers` is empty (no
+     * server chosen yet): asks the user to choose one.
+     */
+    requireServers?: () => Promise<string[]>;
     localOnly?: boolean;
     previous?: BodyManifest;
     blossomKey?: string;
@@ -103,10 +113,17 @@ export async function prepareRichDocumentForStorage(
   // Local-only pages never leave the device. Once a published page has been
   // promoted to chunked storage, keep it there even if it later shrinks; this
   // avoids oscillating around the threshold and invalidating readers/caches.
-  if (options.localOnly || options.servers.length === 0) {
+  if (options.localOnly) {
     return { content: inline };
   }
   if (!options.previous && inlineBytes <= INLINE_ENVELOPE_LIMIT) {
+    return { content: inline };
+  }
+  let servers = options.servers;
+  if (servers.length === 0 && options.requireServers) {
+    servers = await options.requireServers();
+  }
+  if (servers.length === 0) {
     return { content: inline };
   }
 
@@ -115,7 +132,8 @@ export async function prepareRichDocumentForStorage(
   const authSecret = hexToBytes(blossomKey);
   const previous = previousChunkMap(options.previous);
   const chunks = chunkBytes(bodyBytes(doc));
-  const refs: BodyChunkRef[] = [];
+  const refs: (BodyChunkRef | null)[] = [];
+  const toUpload: { index: number; chunk: Uint8Array; plainHash: string }[] = [];
 
   for (let index = 0; index < chunks.length; index += 1) {
     const chunk = chunks[index];
@@ -124,22 +142,30 @@ export async function prepareRichDocumentForStorage(
     const reusable = previous.get(`${plainHash}:${plainSize}`);
     if (reusable) {
       refs.push({ ...reusable, plainHash, plainSize });
-      continue;
+    } else {
+      refs.push(null);
+      toUpload.push({ index, chunk, plainHash });
     }
-    const ref: EncryptedBlobRef = await uploadEncryptedBytes(
-      options.servers,
-      chunk,
-      "application/json",
-      `page-body-${index}.json`,
-      authSecret,
-    );
-    refs.push({ ...ref, plainHash, plainSize });
   }
+
+  // Every new chunk under one authorization (one prompt at most).
+  const uploaded = await uploadEncryptedMany(
+    servers,
+    toUpload.map(({ index, chunk }) => ({
+      bytes: chunk,
+      mimeType: "application/json",
+      filename: `page-body-${index}.json`,
+    })),
+    authSecret,
+  );
+  toUpload.forEach(({ index, chunk, plainHash }, i) => {
+    refs[index] = { ...uploaded[i], plainHash, plainSize: chunk.byteLength };
+  });
 
   const { title, preview } = titleAndPreview(doc);
   const bodyManifest: BodyManifest = {
     version: 1,
-    chunks: refs,
+    chunks: refs as BodyChunkRef[],
     plaintextBytes: chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0),
   };
 
