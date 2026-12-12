@@ -168,7 +168,11 @@ export default function ShareModal({
   mode,
 }: Props) {
   const [canEdit, setCanEdit] = useState(false);
-  const [openEdit, setOpenEdit] = useState(mode === "open");
+  // An edit link should let its holders edit. Only keep it to invited editors
+  // when there are some: a restricted page with none is view-only to everyone.
+  const hasEditors = members.some((m) => m.role === "editor");
+  const defaultOpenEdit = mode === "open" || !hasEditors;
+  const [openEdit, setOpenEdit] = useState(defaultOpenEdit);
   const [generatedLink, setGeneratedLink] = useState("");
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
@@ -193,8 +197,8 @@ export default function ShareModal({
   // Reflect the document's current write mode while the dialog is open. (The
   // roster loads asynchronously, so `mode` can become known after opening.)
   useEffect(() => {
-    if (open) setOpenEdit(mode === "open");
-  }, [open, mode]);
+    if (open) setOpenEdit(defaultOpenEdit);
+  }, [open, defaultOpenEdit]);
 
   const existingLink = canEdit ? existingEditLink : existingViewLink;
   // Prefer a link created in this session; fall back to one the document
@@ -293,7 +297,9 @@ export default function ShareModal({
     ? existingEditLink
       ? "This page already has a shared editable copy — any edits collaborators have made are preserved."
       : v2
-        ? "Anyone with the link can view. Only the people you add as editors below can edit."
+        ? openEdit
+          ? "Anyone with the link can edit this page."
+          : "Anyone with the link can view. Only the people you add as editors below can edit."
         : "Creates a separate shared copy. Anyone with the link can edit it — your original document is unaffected."
     : existingViewLink
       ? "Anyone with the link can read this page. Rotating the link revokes the current one."
@@ -488,7 +494,11 @@ export default function ShareModal({
               <>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
                   {canEdit
-                    ? "Create a link that lets people edit a shared copy of this page."
+                    ? v2
+                      ? openEdit
+                        ? "Create a link that lets anyone who has it edit this page."
+                        : "Create a link to this page. Only the editors you add below can edit; everyone else can view."
+                      : "Create a link that lets people edit a shared copy of this page."
                     : "Create a read-only link to this page."}
                 </Typography>
                 <Button

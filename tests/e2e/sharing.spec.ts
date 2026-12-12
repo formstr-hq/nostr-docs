@@ -11,6 +11,7 @@ import {
   publishToLocalRelay,
   closeShareDialog,
   showWorkspaceSidebar,
+  createAccountFromOpenModal,
 } from "./helpers";
 import { encodeNKeys } from "../../src/utils/nkeys";
 
@@ -31,7 +32,7 @@ async function ownerCreateAndShareOpen(
   await page.getByRole("button", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
   await dialog.getByRole("switch", { name: "Can edit" }).click();
-  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).check();
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
   // The dialog stays open by design; dismiss it before driving the editor.
@@ -95,7 +96,7 @@ test("open share: a collaborator edits and the owner sees it", async ({
   await page.getByRole("button", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
   await dialog.getByRole("switch", { name: "Can edit" }).click();
-  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).check();
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
   // The dialog stays open by design; dismiss it before driving the editor.
@@ -189,7 +190,7 @@ test("save captures the merged state when a peer then leaves", async ({
   await page.getByRole("button", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
   await dialog.getByRole("switch", { name: "Can edit" }).click();
-  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).check();
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
   // The dialog stays open by design; dismiss it before driving the editor.
@@ -256,7 +257,7 @@ test("flaky network: a reconnecting client converges", async ({
   await page.getByRole("button", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
   await dialog.getByRole("switch", { name: "Can edit" }).click();
-  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).check();
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
   // The dialog stays open by design; dismiss it before driving the editor.
@@ -305,7 +306,7 @@ test("live: an edit appears without saving", async ({ page, browser }) => {
   await page.getByRole("button", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
   await dialog.getByRole("switch", { name: "Can edit" }).click();
-  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).check();
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
   // The dialog stays open by design; dismiss it before driving the editor.
@@ -576,4 +577,29 @@ test("the editor unlocks when the live session cannot start", async ({ page, bro
   await expect(surface).toContainText("offline edit");
 
   await context.close();
+});
+
+test("a signed-out visitor on an open link can sign in to edit", async ({ page, browser }) => {
+  const { shareLink, title } = await ownerCreateAndShareOpen(page);
+
+  const visitorContext = await browser.newContext();
+  const visitor = await visitorContext.newPage();
+  await visitor.goto(shareLink);
+  await expect(visitor.getByRole("heading", { name: title })).toBeVisible({ timeout: 20_000 });
+  await expect(visitor.getByText("Shared page · view only")).toBeVisible({ timeout: 20_000 });
+
+  await visitor.getByRole("button", { name: "Sign in to edit" }).click();
+  await createAccountFromOpenModal(visitor);
+
+  await expect(visitor.getByText("Shared page · edit access")).toBeVisible({ timeout: 20_000 });
+  await expect(visitor.getByRole("button", { name: "Sign in to edit" })).toHaveCount(0);
+  await becomeVisualEditor(visitor);
+  await expect(editorSurface(visitor)).toBeVisible();
+  await expect(visitor.getByText(/Connecting/)).toBeHidden({ timeout: 20_000 });
+  await editorSurface(visitor).click();
+  await visitor.keyboard.press("ControlOrMeta+End");
+  await visitor.keyboard.type(" SIGNED-IN-EDIT");
+  await expect(page.getByText(/SIGNED-IN-EDIT/)).toBeVisible({ timeout: 20_000 });
+
+  await visitorContext.close();
 });
