@@ -57,7 +57,7 @@ import { nip19 } from "nostr-tools";
 import { encodeNKeys } from "../utils/nkeys";
 import RelayPresenceIndicator from "./RelayPresenceIndicator";
 import CloudOutlinedIcon from "@mui/icons-material/CloudOutlined";
-import { blobStorageOf } from "../lib/blobStorage";
+import { blobStorageOf, storageNoun } from "../lib/blobStorage";
 import {
   heuristicTitle,
   useDocSearch,
@@ -1135,7 +1135,7 @@ export default function AllPagesView() {
                     <Tooltip
                       title={
                         storage
-                          ? `Synced to relays · Content on ${storage.servers.map((s) => s.host).join(", ")}`
+                          ? `Synced to relays · ${storageNoun(storage)} on ${storage.servers.map((s) => s.host).join(", ")}`
                           : "Synced to relays"
                       }
                     >

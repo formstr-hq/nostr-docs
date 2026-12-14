@@ -23,7 +23,7 @@ import {
   relayHost,
 } from "../nostr/relayPresence";
 import { publishEvent } from "../nostr/publish";
-import { blobStorageOf, checkServerHolds, formatBytes, type BlobStorage } from "../lib/blobStorage";
+import { blobStorageOf, checkServerHolds, describeHeld, storageNoun, type BlobStorage } from "../lib/blobStorage";
 
 const GREEN = "#34D399";
 const AMBER = "#F59E0B";
@@ -34,9 +34,9 @@ const AMBER = "#F59E0B";
  * re-broadcast. Only meaningful for signed pages — the caller skips device-only
  * (unsigned) documents.
  *
- * Pages too big for a relay event keep their content on a Blossom server and
- * only a pointer on relays. Those get a cloud mark beside the dots and a
- * Storage section in the popover; the parts are checked when it opens.
+ * Pages too big for a relay event keep their content on a Blossom server, and
+ * attached files live there too. Those pages get a cloud mark beside the dots and a
+ * Storage section in the popover; everything is checked when it opens.
  */
 export default function RelayPresenceIndicator({
   event,
@@ -89,8 +89,8 @@ export default function RelayPresenceIndicator({
     : `On ${present.length} of ${relays.length} relay${relays.length === 1 ? "" : "s"}`;
   const storageLabel = storage
     ? storageMissing
-      ? `Content missing on ${storage.servers.map((s) => s.host).join(", ")}`
-      : `Content on ${storage.servers.map((s) => s.host).join(", ")}`
+      ? `${storageNoun(storage)} missing on ${storage.servers.map((s) => s.host).join(", ")}`
+      : `${storageNoun(storage)} on ${storage.servers.map((s) => s.host).join(", ")}`
     : null;
   const tooltip = storageLabel ? `${label} · ${storageLabel}` : label;
 
@@ -269,7 +269,7 @@ export default function RelayPresenceIndicator({
             </Box>
             {storageMissing && (
               <Alert severity="warning" sx={{ mb: 1, py: 0.25, fontSize: "0.72rem" }}>
-                Some of this page's content couldn't be found. It may not open until the server is back.
+                Some of this page's content or files couldn't be found on their server.
               </Alert>
             )}
             <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25, mb: 1 }}>
@@ -288,7 +288,7 @@ export default function RelayPresenceIndicator({
                       {s.host}
                     </Typography>
                     <Typography variant="caption" noWrap sx={{ fontSize: "0.68rem", color: "text.secondary" }}>
-                      {s.parts === 1 ? "1 part" : `${s.parts} parts`} · {formatBytes(s.bytes)}
+                      {describeHeld(s)}
                     </Typography>
                   </Box>
                 );
