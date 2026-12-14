@@ -159,6 +159,8 @@ type Props = {
   isViewOnly: boolean;
   /** Latest signed event for this page, for the relay-coverage indicator. */
   relayEvent?: Event | null;
+  /** Decrypted content of relayEvent, for the Blossom storage mark. */
+  relayContent?: string | null;
   onAttachFile?: (files: FileList) => void;
   uploading?: boolean;
   isLocalOnly?: boolean;
@@ -210,6 +212,7 @@ export function EditorToolbar({
   onToggleFocusMode,
   isViewOnly,
   relayEvent = null,
+  relayContent = null,
   onAttachFile,
   uploading,
   isLocalOnly = false,
@@ -625,7 +628,7 @@ export function EditorToolbar({
                 alignItems: "center",
               }}
             >
-              <RelayPresenceIndicator event={relayEvent} relays={relays} />
+              <RelayPresenceIndicator event={relayEvent} relays={relays} content={relayContent} />
             </Box>
           )}
 

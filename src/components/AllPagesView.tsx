@@ -56,6 +56,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { nip19 } from "nostr-tools";
 import { encodeNKeys } from "../utils/nkeys";
 import RelayPresenceIndicator from "./RelayPresenceIndicator";
+import CloudOutlinedIcon from "@mui/icons-material/CloudOutlined";
+import { blobStorageOf } from "../lib/blobStorage";
 import {
   heuristicTitle,
   useDocSearch,
@@ -903,6 +905,7 @@ export default function AllPagesView() {
           if (!latest) return null;
 
           const { event, decryptedContent } = latest;
+          const storage = blobStorageOf(decryptedContent);
           const customTitle = docTitles.get(address);
           const titleTag = event.tags.find((t) => t[0] === "title")?.[1];
           const displayTitle =
@@ -1127,10 +1130,19 @@ export default function AllPagesView() {
                 <span>{formatRelativeTime(event.created_at)}</span>
                 {isRelaySynced &&
                   (address.split(":")[1] === user?.pubkey ? (
-                    <RelayPresenceIndicator event={event} relays={relays} />
+                    <RelayPresenceIndicator event={event} relays={relays} content={decryptedContent} />
                   ) : (
-                    <Tooltip title="Synced to relays">
+                    <Tooltip
+                      title={
+                        storage
+                          ? `Synced to relays · Content on ${storage.servers.map((s) => s.host).join(", ")}`
+                          : "Synced to relays"
+                      }
+                    >
                       <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.3 }}>
+                        {storage && (
+                          <CloudOutlinedIcon sx={{ fontSize: 14, mr: 0.35, color: "text.secondary" }} />
+                        )}
                         <Box sx={{ width: 4, height: 4, borderRadius: "50%", bgcolor: "#34D399" }} />
                         <Box sx={{ width: 4, height: 4, borderRadius: "50%", bgcolor: "#34D399" }} />
                       </Box>

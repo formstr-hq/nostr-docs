@@ -2879,6 +2879,7 @@ Date: ${date} · Mood: ____
             onToggleFocusMode={handleToggleFocusMode}
             isViewOnly={isViewOnly}
             relayEvent={isLocalOnly ? null : (history?.versions.at(-1)?.event ?? null)}
+            relayContent={isLocalOnly ? null : (history?.versions.at(-1)?.decryptedContent ?? null)}
             onAttachFile={(files) => Array.from(files).forEach(handleFileUpload)}
             uploading={uploading}
             isLocalOnly={isLocalOnly}
