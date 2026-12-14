@@ -3,12 +3,13 @@
  * Pages stores? Checked when the user adds a server, before it can be chosen.
  *
  * 1. BUD-06 preflight (HEAD /upload) signed with a throwaway key: no prompt,
- *    nothing stored. Most servers require auth even on HEAD, which is why it is
- *    signed. 200 = accepts, 415 = refuses encrypted files.
+ *    nothing stored. It can only rule a server out (415), because some servers
+ *    (blossom.primal.net) answer it with 200 and still refuse the real upload.
  * 2. Refused the throwaway key (401/402/403): the server only takes known
- *    accounts, so ask again signed by the user (one prompt, still no upload).
- * 3. No preflight support (404/405/501...): upload 1 KB of random bytes and
- *    delete it again, signed the same way.
+ *    accounts (e.g. blossom.formstr.app, which says "unpaid" without a plan),
+ *    so ask again signed by the user (one prompt, no upload).
+ * 3. Otherwise a real test: upload 1 KB of random bytes as
+ *    application/octet-stream with the throwaway key, then delete it.
  */
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { bytesToHex } from "nostr-tools/utils";
@@ -31,7 +32,8 @@ export interface ServerCheckResult {
   checkedAt: number;
 }
 
-const CACHE_KEY = "formstr-pages:server-checks";
+// v2: results from before the check made a real test upload are not trusted.
+const CACHE_KEY = "formstr-pages:server-checks:v2";
 const PROBE_BYTES = 1024;
 
 type Signer = { getPublicKey(): Promise<string>; signEvent(e: object): Promise<object> };
@@ -145,7 +147,7 @@ function verdict(server: string, answer: Answer, asAccount: boolean): ServerChec
   const at = Date.now();
   const { status, reason } = answer;
   if (status === undefined) {
-    return { status: "unreachable", message: `Couldn't reach ${host}.`, checkedAt: at };
+    return { status: "unreachable", message: `Couldn't reach ${host}, or it isn't a Blossom server.`, checkedAt: at };
   }
   if ((status >= 200 && status < 300) || status === 413) {
     return { status: "accepts", message: "Accepts encrypted files.", checkedAt: at };
@@ -205,34 +207,62 @@ export async function checkEncryptedUploads(
     return user;
   };
 
-  // 1. Throwaway-signed preflight.
-  let answer = await preflight(server, x, await authFor(throwaway, "upload", x));
-  let result = verdict(server, answer, false);
+  const isKeyRefusal = (a: Answer) => a.status === 401 || a.status === 402 || a.status === 403;
 
-  // 2. The server wants a known account: preflight as the user.
-  if (!result && (answer.status === 401 || answer.status === 402 || answer.status === 403)) {
+  // The server only takes known accounts: ask as the user (one prompt). A
+  // preflight is enough here; a second prompt for a test upload is not worth it.
+  const asAccount = async (fallback: Answer): Promise<ServerCheckResult> => {
     const signer = await getUser();
-    if (signer) answer = await preflight(server, x, await authFor(signer, "upload", x));
-    result = verdict(server, answer, true);
-  }
+    const answer = signer ? await preflight(server, x, await authFor(signer, "upload", x)) : fallback;
+    return (
+      verdict(server, answer, true) ?? {
+        status: "unknown",
+        message: `${hostOf(server)} answered HTTP ${answer.status}; it may not be a Blossom server.`,
+        checkedAt: Date.now(),
+      }
+    );
+  };
 
-  // 3. Preflight told us nothing: a real 1 KB upload, then delete it.
-  if (!result) {
-    answer = await testUpload(server, bytes, x, throwaway);
-    result = verdict(server, answer, false);
-    if (!result && (answer.status === 401 || answer.status === 402 || answer.status === 403)) {
-      const signer = await getUser();
-      if (signer) answer = await testUpload(server, bytes, x, signer);
-    }
-    result = result ?? verdict(server, answer, true) ?? {
-      status: "unknown",
-      message: `${hostOf(server)} answered HTTP ${answer.status}; it may not be a Blossom server.`,
-      checkedAt: Date.now(),
-    };
-  }
+  const finish = (result: ServerCheckResult) => {
+    remember(server, options.pubkey, result);
+    return result;
+  };
 
-  remember(server, options.pubkey, result);
-  return result;
+  // 1. Throwaway-signed preflight: cheap, but some servers (blossom.primal.net)
+  //    say yes here and still refuse the real upload, so it only rules out.
+  const pre = await preflight(server, x, await authFor(throwaway, "upload", x));
+  if (pre.status === 415) return finish(verdict(server, pre, false)!);
+  if (isKeyRefusal(pre)) return finish(await asAccount(pre));
+
+  // 2. The real test: upload 1 KB of random bytes, then delete it.
+  const up = await testUpload(server, bytes, x, throwaway);
+  if (up.status !== undefined && up.status >= 200 && up.status < 300) {
+    return finish({ status: "accepts", message: "Accepts encrypted files.", checkedAt: Date.now() });
+  }
+  if (up.status === 415) return finish(verdict(server, up, false)!);
+  if (isKeyRefusal(up)) return finish(await asAccount(up));
+  if (up.status === undefined) {
+    // The browser hides refusals that carry no CORS headers. If the server did
+    // answer the preflight, it is up and turned the encrypted upload down.
+    return finish(
+      pre.status !== undefined
+        ? {
+            status: "refuses",
+            message: `${hostOf(server)} refused a test upload of an encrypted file.`,
+            checkedAt: Date.now(),
+          }
+        : {
+            status: "unreachable",
+            message: `Couldn't reach ${hostOf(server)}, or it isn't a Blossom server.`,
+            checkedAt: Date.now(),
+          },
+    );
+  }
+  return finish({
+    status: "unknown",
+    message: `${hostOf(server)} answered HTTP ${up.status}; it may not be a Blossom server.`,
+    checkedAt: Date.now(),
+  });
 }
 
 /** True when a picked server may be saved as the upload server. */

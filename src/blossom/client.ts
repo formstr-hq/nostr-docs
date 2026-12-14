@@ -47,7 +47,9 @@ export function isPlanRefusal(status: number | undefined, reason: string | undef
 
 function describeRefusal(server: string, status: number | undefined, reason: string | undefined): string {
   const host = hostOf(server);
-  if (status === undefined) return `Couldn't reach ${host}.`;
+  if (status === undefined) {
+    return `Couldn't upload to ${host}. It may be down, or it may not accept encrypted files; you can choose another server under Storage server in the account menu.`;
+  }
   if (isPlanRefusal(status, reason)) return `${host} needs a storage plan for this account.`;
   if (status === 401 || status === 403) {
     return `${host} doesn't accept uploads from this account${reason ? ` (${reason})` : ""}.`;
