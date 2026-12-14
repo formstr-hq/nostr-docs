@@ -133,7 +133,7 @@ import ShareModal from "../ShareModal";
 import PublishArticleDialog from "../PublishArticleDialog";
 import { buildShareUrl, buildSharedDocPath, handleGeneratePrivateLink, handleSharePublic } from "./utils";
 import { encryptContent } from "../../utils/encryption";
-import { encryptFile } from "../../utils/fileEncryption";
+import { encryptFileSegmented } from "../../utils/segmentedFile";
 import { uploadToBlossom } from "../../blossom/client";
 import { useBlossomServers } from "../../contexts/BlossomContext";
 import {
@@ -2165,8 +2165,9 @@ Date: ${date} · Mood: ____
     setUploadQueue((q) => [...q, { id: uploadId, filename: file.name }]);
 
     try {
+      // Segmented (Drive's format): a big video can play before it's all downloaded.
       const { encryptedData, decryptionKey, decryptionNonce, x } =
-        await encryptFile(file);
+        await encryptFileSegmented(file);
       const url = await uploadToBlossom(uploadServers, encryptedData, x);
 
       // Move cursor to end of current selection first — prevents replacing a

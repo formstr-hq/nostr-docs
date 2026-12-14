@@ -60,7 +60,7 @@ function EncryptedFileNodeView({ node, editor, updateAttributes, deleteNode, sel
 
   // Delete from every server the file may be on, not only the chosen one.
   const { allServers: blossomServers } = useBlossomServers();
-  const { blobUrl, loading, error, renderAs, mimeMismatch } = useDecryptedBlob({
+  const { blobUrl, loading, error, renderAs, mimeMismatch, onStreamError, streaming } = useDecryptedBlob({
     src, decryptionKey, decryptionNonce, mimeType, filename,
   });
 
@@ -182,6 +182,10 @@ function EncryptedFileNodeView({ node, editor, updateAttributes, deleteNode, sel
             ref={mediaRef}
             src={blobUrl}
             controls
+            preload="metadata"
+            onError={onStreamError}
+            // Streamed a slice at a time: the browser's own Download would save one slice.
+            controlsList={streaming ? "nodownload" : undefined}
             style={{
               width: displayWidth ? `${displayWidth}px` : "100%",
               maxWidth: "100%",

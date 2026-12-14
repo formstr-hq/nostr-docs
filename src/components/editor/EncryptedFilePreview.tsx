@@ -4,6 +4,8 @@ import DownloadIcon from "@mui/icons-material/Download";
 import BrokenImageIcon from "@mui/icons-material/BrokenImage";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import { decryptFile } from "../../utils/fileEncryption";
+import { parseSegmentedNonce } from "../../utils/segmentedFile";
+import { openMediaSession } from "../../utils/mediaStream";
 
 export interface EncryptedFileAttrs {
   src: string;
@@ -49,6 +51,9 @@ export function useDecryptedBlob({ src, decryptionKey, decryptionNonce, mimeType
   // What the content actually is after browser verification (may differ from claimed mimeType)
   const [renderAs, setRenderAs] = useState<RenderAs>(() => cached?.renderAs ?? "file");
   const [mimeMismatch, setMimeMismatch] = useState(() => cached?.mimeMismatch ?? false);
+  // A streamed video the browser couldn't play: decrypt it whole and check it instead.
+  const [noStream, setNoStream] = useState(false);
+  const [streaming, setStreaming] = useState(false);
 
   useEffect(() => {
     if (blobCache.has(src)) {
@@ -76,8 +81,35 @@ export function useDecryptedBlob({ src, decryptionKey, decryptionNonce, mimeType
     }
 
     let cancelled = false;
+    let releaseStream: (() => void) | null = null;
+
+    // Segmented videos (Drive's format) play while they download: the
+    // service worker asks for byte ranges and only those are decrypted.
+    async function stream(): Promise<boolean> {
+      const meta = parseSegmentedNonce(decryptionNonce);
+      if (noStream || !meta || !mimeType?.startsWith("video/")) return false;
+      try {
+        const session = await openMediaSession(src, decryptionKey, meta, mimeType);
+        if (cancelled) {
+          session.release();
+          return true;
+        }
+        releaseStream = session.release;
+        setBlobUrl(session.url);
+        setRenderAs("video");
+        setStreaming(true);
+        setLoading(false);
+        return true;
+      } catch (err) {
+        console.warn("Streaming unavailable, downloading the whole file:", err);
+        return false;
+      }
+    }
 
     async function load() {
+      if (await stream()) return;
+      if (cancelled) return;
+      setStreaming(false);
       try {
         const res = await fetch(src);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -133,15 +165,24 @@ export function useDecryptedBlob({ src, decryptionKey, decryptionNonce, mimeType
     load();
     return () => {
       cancelled = true;
+      releaseStream?.();
     };
-  }, [src, decryptionKey, decryptionNonce, mimeType]);
+  }, [src, decryptionKey, decryptionNonce, mimeType, noStream]);
 
-  return { blobUrl, loading, error, renderAs, mimeMismatch };
+  const onStreamError = () => {
+    if (!streaming) return;
+    setStreaming(false);
+    setBlobUrl(null);
+    setLoading(true);
+    setNoStream(true);
+  };
+
+  return { blobUrl, loading, error, renderAs, mimeMismatch, onStreamError, streaming };
 }
 
 export function EncryptedFilePreview(attrs: EncryptedFileAttrs) {
   const { filename, mimeType, width } = attrs;
-  const { blobUrl, loading, error, renderAs, mimeMismatch } = useDecryptedBlob(attrs);
+  const { blobUrl, loading, error, renderAs, mimeMismatch, onStreamError, streaming } = useDecryptedBlob(attrs);
 
   return (
     <Box sx={{ display: "inline-block", verticalAlign: "bottom", maxWidth: "100%" }}>
@@ -190,6 +231,11 @@ export function EncryptedFilePreview(attrs: EncryptedFileAttrs) {
         <video
           src={blobUrl}
           controls
+          preload="metadata"
+          onError={onStreamError}
+          // A streamed source is served a slice at a time; the browser's own
+          // "Download" would save only the first slice.
+          controlsList={streaming ? "nodownload" : undefined}
           style={{
             width: width ? `${width}px` : "100%",
             maxWidth: "100%",
