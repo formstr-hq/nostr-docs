@@ -162,6 +162,7 @@ import {
 } from "../../lib/documentFormat";
 import {
   prepareRichDocumentForStorage,
+  parseWithKnownBody,
   resolveRichDocument,
 } from "../../lib/bodyChunking";
 import {
@@ -505,7 +506,9 @@ export function DocumentEditorController({
     (selectedDocumentId ? docLayouts.get(selectedDocumentId) : undefined) ??
     legacyLayout;
   const initialRawContent = draftContent || initialContent;
-  const initialParsed = parseDocumentContent(initialRawContent);
+  // A body this tab already holds (just saved, or opened before) is used
+  // straight away, so the editor never mounts empty while it downloads.
+  const initialParsed = parseWithKnownBody(initialRawContent);
   const initialMarkdown =
     initialParsed.kind === "markdown" ? initialParsed.markdown : "";
   // TipTap accepts either a Markdown string (legacy) or a ProseMirror JSON doc.
@@ -845,7 +848,9 @@ export function DocumentEditorController({
       : "",
   );
   const [hydratingBody, setHydratingBody] = useState(
-    initialParsed.kind === "rich" && !!initialParsed.bodyManifest,
+    initialParsed.kind === "rich" &&
+      !!initialParsed.bodyManifest &&
+      !initialParsed.doc,
   );
   // Always-current markdown projection — avoids stale closures in effects/save
   const mdRef = useRef<string>(initialMarkdown);
@@ -1434,10 +1439,17 @@ Date: ${date} · Mood: ____
 
   /* ── Hydrate a chunked body from Blossom ───────────────── */
   const initialBodyManifest =
-    initialParsed.kind === "rich" ? initialParsed.bodyManifest : undefined;
+    initialParsed.kind === "rich" && !initialParsed.doc
+      ? initialParsed.bodyManifest
+      : undefined;
   const initialBodyManifestKey = initialBodyManifest ? initialRawContent : "";
   useEffect(() => {
     if (!editor || !initialBodyManifestKey) return;
+    // This tab's own save: the editor already shows exactly this body.
+    if (lastSavedContentRef.current === initialRawContent && lastSavedDocRef.current) {
+      setHydratingBody(false);
+      return;
+    }
     let cancelled = false;
     setHydratingBody(true);
     (async () => {
@@ -2101,6 +2113,9 @@ Date: ${date} · Mood: ____
     // Never clobber unsaved changes the user is currently editing
     if (mdRef.current !== lastSavedMdRef.current) return;
     const content = activeVersion.decryptedContent ?? "";
+    // This tab's own save coming back: the editor already shows it, and
+    // re-applying a big page would freeze the editor for nothing.
+    if (content === lastSavedContentRef.current) return;
     let cancelled = false;
     (async () => {
       try {

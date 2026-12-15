@@ -29,6 +29,33 @@ const CHUNK_MIN = 256 * 1024;
 const CHUNK_MAX = SINGLE_BLOB_MAX;
 const CHUNK_MASK = 0x3ffff; // a content-defined boundary ~256 KiB past CHUNK_MIN
 
+/**
+ * Bodies this tab already holds, keyed by the stored (manifest) content. A page
+ * just saved, or opened once, reopens from here instead of downloading its
+ * Blossom parts again, so the editor never starts empty while they arrive.
+ */
+const knownBodies = new Map<string, JSONContent>();
+const KNOWN_BODIES_MAX = 4;
+
+function rememberBody(raw: string, doc: JSONContent): void {
+  knownBodies.delete(raw);
+  knownBodies.set(raw, doc);
+  while (knownBodies.size > KNOWN_BODIES_MAX) {
+    knownBodies.delete(knownBodies.keys().next().value as string);
+  }
+}
+
+/**
+ * Parse stored content, filling a chunked body from the bodies this tab
+ * already holds. Synchronous: no download.
+ */
+export function parseWithKnownBody(raw: string): ParsedDocumentContent {
+  const parsed = parseDocumentContent(raw);
+  if (parsed.kind !== "rich" || !parsed.bodyManifest || parsed.doc) return parsed;
+  const doc = knownBodies.get(raw);
+  return doc ? { ...parsed, doc } : parsed;
+}
+
 export interface PreparedRichDocument {
   content: string;
   bodyManifest?: BodyManifest;
@@ -169,25 +196,23 @@ export async function prepareRichDocumentForStorage(
     plaintextBytes: chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0),
   };
 
-  return {
-    content: serializeRichDocumentManifest({
-      title,
-      preview,
-      bodyManifest,
-      ooxml: options.ooxml,
-      blossomKey,
-    }),
+  const content = serializeRichDocumentManifest({
+    title,
+    preview,
     bodyManifest,
+    ooxml: options.ooxml,
     blossomKey,
-  };
+  });
+  rememberBody(content, doc);
+  return { content, bodyManifest, blossomKey };
 }
 
 /** Resolve a chunked body into the canonical rich document. */
 export async function resolveRichDocument(
   raw: string,
 ): Promise<ParsedDocumentContent> {
-  const parsed = parseDocumentContent(raw);
-  if (parsed.kind !== "rich" || !parsed.bodyManifest) return parsed;
+  const parsed = parseWithKnownBody(raw);
+  if (parsed.kind !== "rich" || !parsed.bodyManifest || parsed.doc) return parsed;
 
   const parts = await Promise.all(
     parsed.bodyManifest.chunks.map((chunk) => fetchEncryptedBytes(chunk)),
@@ -204,5 +229,6 @@ export async function resolveRichDocument(
     doc?: JSONContent;
   };
   if (!decoded.doc) throw new Error("Stored page body is missing its document");
+  rememberBody(raw, decoded.doc);
   return { ...parsed, doc: decoded.doc };
 }
