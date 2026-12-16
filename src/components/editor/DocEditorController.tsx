@@ -143,7 +143,14 @@ import {
 } from "../../nostr/kinds";
 import { getLatestVersion } from "../../utils/helpers";
 import { enableGroupSharing, updateRosterMembers, upsertMember, removeMember } from "../../nostr/shareV2";
-import { fetchRoster, parseRootAddress, collabRoom, type DocMember, type DocMode } from "../../nostr/sharedDoc";
+import {
+  fetchRoster,
+  parseRootAddress,
+  collabRoom,
+  type DocMember,
+  type DocMode,
+  type DocRoster,
+} from "../../nostr/sharedDoc";
 import { fetchSharedLayout } from "../../nostr/docMetadata";
 import { fetchProfile } from "../../nostr/fetchProfile";
 import { encodeNKeys } from "../../utils/nkeys";
@@ -408,7 +415,7 @@ export function DocumentEditorController({
   }, [theme]);
 
   // viewKey present but no editKey = shared read-only link
-  const { user } = useUser();
+  const { user, loginModal } = useUser();
   const history = selectedDocumentId ? documents.get(selectedDocumentId) : null;
   const activeVersion = history ? getLatestVersion(history) : null;
   const docOwner = history?.owner ?? history?.versions[0]?.event.pubkey;
@@ -416,28 +423,37 @@ export function DocumentEditorController({
   const sharedAsAddress = selectedDocumentId ? (docSharedAs.get(selectedDocumentId) ?? null) : null;
 
   // v2 write permission: a non-owner may edit a group document when the doc is
-  // in `open` mode or their pubkey is a roster `editor`. Fetched once per doc;
-  // legacy docs (editKey / no roster) keep their existing behavior.
-  const [groupCanWrite, setGroupCanWrite] = useState(false);
+  // in `open` mode or their pubkey is a roster `editor`. Fetched once per doc,
+  // signed in or not, so a signed-out visitor can be offered to sign in to
+  // edit; legacy docs (editKey / no roster) keep their existing behavior.
+  const [groupRoster, setGroupRoster] = useState<DocRoster | null>(null);
   useEffect(() => {
-    setGroupCanWrite(false);
-    if (!selectedDocumentId || !viewKey || !user?.pubkey) return;
+    setGroupRoster(null);
+    if (!selectedDocumentId || !viewKey) return;
     if (isOwner || editKey) return;
     const target = parseRootAddress(selectedDocumentId);
     if (!target) return;
     let cancelled = false;
     (async () => {
       const roster = await fetchRoster(target.owner, target.d, viewKey, relays, target.kind).catch(() => null);
-      if (cancelled || !roster) return;
-      setGroupCanWrite(
-        roster.mode === "open" ||
-          roster.members.some((m) => m.pubkey === user.pubkey && m.role === "editor"),
-      );
+      if (!cancelled) setGroupRoster(roster);
     })();
     return () => {
       cancelled = true;
     };
-  }, [selectedDocumentId, viewKey, isOwner, editKey, user?.pubkey, relays]);
+  }, [selectedDocumentId, viewKey, isOwner, editKey, relays]);
+  // Edits are signed with the user's own key, so even an open page needs a
+  // signed-in user.
+  const groupCanWrite =
+    !!user?.pubkey &&
+    !!groupRoster &&
+    (groupRoster.mode === "open" ||
+      groupRoster.members.some((m) => m.pubkey === user.pubkey && m.role === "editor"));
+  // A signed-out visitor who could edit once signed in: anyone on an open
+  // page, or possibly one of the invited editors.
+  const signInCanEdit =
+    !user && !isDraft && !!groupRoster &&
+    (groupRoster.mode === "open" || groupRoster.members.some((m) => m.role === "editor"));
 
   const canWrite = isOwner || !!editKey || groupCanWrite;
   // Only shared documents (a viewKey or a legacy backup link) can be view-only;
@@ -449,24 +465,31 @@ export function DocumentEditorController({
   const canEditLayout = !isViewOnly && (!viewKey || isOwner || !!editKey);
   const commentsEnabled = !!viewKey && !!selectedDocumentId;
 
-  // Realtime collaboration (Yjs over Nostr) for writers on a shared document.
-  // Starts only once the document's snapshot is loaded, so the Yjs doc can be
-  // seeded from it (an empty seed would blank the editor). Solo/draft/view-only
-  // docs never touch this and keep the plain markdown path.
+  // Realtime collaboration (Yjs over Nostr) on a shared document. Starts only
+  // once the document's snapshot is loaded, so the Yjs doc can be seeded from
+  // it (an empty seed would blank the editor). Viewers join read-only to follow
+  // writers' live edits and cursors. Solo/draft docs never touch this and keep
+  // the plain markdown path.
   const isCollabDoc =
-    canWrite && !!viewKey && !!selectedDocumentId && !isDraft && !!activeVersion;
+    !!viewKey && !!selectedDocumentId && !isDraft && !!activeVersion;
+  const collabReadOnly = !canWrite;
   const { session: collab, failed: collabFailed } = useCollabSession(
     isCollabDoc ? selectedDocumentId : null,
     isCollabDoc ? viewKey : undefined,
     relays,
     isCollabDoc ? editKey : undefined,
+    collabReadOnly,
   );
   const isCollabReady = isCollabDoc && !!collab?.ready;
+  // Whether the page shows the live Yjs doc rather than the Markdown snapshot.
+  // A viewer shows the snapshot until a writer's live state arrives.
+  const isLiveDoc = isCollabDoc && (!collabReadOnly || isCollabReady);
   // While the live session starts, the editor is read-only: it is re-created
   // bound to the shared doc once the session is ready, and anything typed into
   // the pre-session editor could not be merged into it. If the session can't
   // start, the page is edited without live collaboration.
-  const isCollabConnecting = isCollabDoc && !isCollabReady && !collabFailed;
+  const isCollabConnecting =
+    isCollabDoc && !collabReadOnly && !isCollabReady && !collabFailed;
   const isCollabConnectingRef = useRef(isCollabConnecting);
   isCollabConnectingRef.current = isCollabConnecting;
   // Where the user clicked while the editor was locked, to put the caret there
@@ -866,7 +889,7 @@ export function DocumentEditorController({
   const isDraftRef = useRef(isDraft);
   const isViewOnlyRef = useRef(isViewOnly);
   const selectedDocIdRef = useRef(selectedDocumentId);
-  const isCollabDocRef = useRef(isCollabDoc);
+  const isCollabDocRef = useRef(isLiveDoc);
   const collabRef = useRef(collab);
 
   // Keep all synchronous refs current on every render
@@ -874,7 +897,7 @@ export function DocumentEditorController({
   isDraftRef.current = isDraft;
   isViewOnlyRef.current = isViewOnly;
   selectedDocIdRef.current = selectedDocumentId;
-  isCollabDocRef.current = isCollabDoc;
+  isCollabDocRef.current = isLiveDoc;
   collabRef.current = collab;
 
   // Migrate a layout recovered from the short-lived in-content format into the
@@ -1704,6 +1727,9 @@ Date: ${date} · Mood: ____
   useEffect(() => {
     if (!isCollabReady || !editor || seededCollabDocRef.current) return;
     seededCollabDocRef.current = true;
+    // A viewer's live doc only ever holds writers' state; seeding it would
+    // duplicate the content.
+    if (collabReadOnly) return;
     if (editor.getText().trim()) return;
     const seedSource =
       initialParsed.kind === "rich"
@@ -1721,7 +1747,7 @@ Date: ${date} · Mood: ____
           : wrapInPages(seedSource),
       );
     }
-  }, [isCollabReady, editor, initialParsed]);
+  }, [isCollabReady, editor, initialParsed, collabReadOnly]);
 
   // Once the editor bound to the live session exists (not the pre-session one
   // still rendered for a moment), put the caret where the user clicked while
@@ -3005,7 +3031,7 @@ Date: ${date} · Mood: ____
           borderColor: "divider",
         }}
       >
-        {!isDraft && !isOwner && !!user && (
+        {!isDraft && !isOwner && (!!user || signInCanEdit) && (
           <Box
             sx={{
               display: "flex",
@@ -3023,6 +3049,25 @@ Date: ${date} · Mood: ____
             <Typography variant="caption" sx={{ fontWeight: 600 }}>
               Shared page · {canWrite ? "edit access" : "view only"}
             </Typography>
+            {signInCanEdit && (
+              <Tooltip
+                describeChild
+                title={
+                  groupRoster?.mode === "open"
+                    ? "Anyone with the link can edit once signed in."
+                    : "Only invited editors can edit this page."
+                }
+              >
+                <Button
+                  size="small"
+                  color="info"
+                  onClick={() => void loginModal()}
+                  sx={{ ml: 0.5, py: 0, minWidth: 0, fontSize: 12, fontWeight: 700, textTransform: "none" }}
+                >
+                  Sign in to edit
+                </Button>
+              </Tooltip>
+            )}
           </Box>
         )}
         {(isDraft || isOwner) && isLocalOnly && (
@@ -3041,14 +3086,15 @@ Date: ${date} · Mood: ____
             </Typography>
           </Box>
         )}
-        {isCollabDoc && (collaborators.size > 0 || !isCollabReady) && (
+        {isCollabDoc &&
+          (collaborators.size > 0 || isCollabConnecting || (collabFailed && !collabReadOnly)) && (
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
             {isCollabConnecting && (
               <Typography variant="caption" color="text.secondary">
                 Connecting…
               </Typography>
             )}
-            {collabFailed && (
+            {collabFailed && !collabReadOnly && (
               <Typography
                 variant="caption"
                 color="warning.main"

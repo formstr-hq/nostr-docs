@@ -5,7 +5,7 @@ import type { Awareness } from "y-protocols/awareness";
 import type { NostrYjsProvider as NostrYjsProviderType } from "./NostrYjsProvider";
 import type { Collaboration as CollaborationType } from "@tiptap/extension-collaboration";
 import type { CollaborationCaret as CollaborationCaretType } from "@tiptap/extension-collaboration-caret";
-import { getOrCreateSession } from "./sessionKeys";
+import { createReadOnlySession, getOrCreateSession } from "./sessionKeys";
 import type { WritePolicy } from "./NostrYjsProvider";
 import { authorSet, fetchRoster, parseRootAddress } from "../nostr/sharedDoc";
 
@@ -63,7 +63,13 @@ export interface CollabSessionState {
 
 /**
  * Sets up (and tears down) a Yjs + Nostr live-collaboration session for a shared
- * document. Returns null with zero overhead when there's no viewKey. The
+ * document. Returns null with zero overhead when there's no viewKey.
+ *
+ * A `readOnly` session (a view-only recipient) follows writers' live edits and
+ * cursors without contributing anything. It never persists or seeds the Yjs
+ * doc — its content must come from a writer, or a seed made here would merge
+ * with theirs into a duplicated document — so it is `ready` only once a
+ * writer's state has arrived; until then the page shows the saved snapshot. The
  * document's durable state is the Markdown snapshots (kind 33457); Yjs carries
  * only in-session merges and is not persisted to relays.
  *
@@ -75,6 +81,7 @@ export function useCollabSession(
   viewKey: string | undefined,
   relays: string[],
   editKey?: string,
+  readOnly = false,
 ): CollabSessionState {
   const [session, setSession] = useState<InternalSession | null>(null);
   const [ready, setReady] = useState(false);
@@ -131,13 +138,17 @@ export function useCollabSession(
       if (cancelled) return;
 
       ydoc = new YjsModule.Doc();
-      idb = new IndexeddbPersistence(docAddress, ydoc);
+      const doc = ydoc;
+      if (!readOnly) {
+        idb = new IndexeddbPersistence(docAddress, ydoc);
+        // Local hydration first (this device's in-progress session), then connect.
+        await idb.whenSynced;
+        if (cancelled) return;
+      }
 
-      // Local hydration first (this device's in-progress session), then connect.
-      await idb.whenSynced;
-      if (cancelled) return;
-
-      const collabSession = await getOrCreateSession(docAddress, viewKey, editKey);
+      const collabSession = readOnly
+        ? createReadOnlySession(docAddress, viewKey)
+        : await getOrCreateSession(docAddress, viewKey, editKey);
       if (cancelled) return;
 
       provider = new NostrYjsProvider({
@@ -147,6 +158,7 @@ export function useCollabSession(
         relays,
         session: collabSession,
         loadWritePolicy: () => loadWritePolicy(docAddress, viewKey, relays),
+        readOnly,
       });
       provider.connect();
       setSession({
@@ -155,6 +167,18 @@ export function useCollabSession(
         CollaborationExt: Collaboration,
         CollaborationCaretExt: CollaborationCaret,
       });
+
+      if (readOnly) {
+        // Nothing to wait on locally; show the live doc once a writer fills it.
+        clearTimeout(setupTimer);
+        const onUpdate = () => {
+          if (cancelled || doc.getXmlFragment("default").length === 0) return;
+          doc.off("update", onUpdate);
+          setReady(true);
+        };
+        doc.on("update", onUpdate);
+        return;
+      }
 
       // Ready immediately if this device already has content (a reload of an
       // in-progress session). A truly empty doc waits the grace so a peer's live
@@ -180,7 +204,7 @@ export function useCollabSession(
       clearTimeout(setupTimer);
       teardown();
     };
-  }, [enabled, docAddress, viewKey, relays, editKey]);
+  }, [enabled, docAddress, viewKey, relays, editKey, readOnly]);
 
   if (!enabled) return { session: null, failed: false };
   if (failed || !session) return { session: null, failed };

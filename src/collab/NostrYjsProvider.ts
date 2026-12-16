@@ -34,6 +34,8 @@ const PRESENCE_HEARTBEAT_MS = 15_000;
 const PRESENCE_THROTTLE_MS = 200;
 // Minimum gap between on-demand policy reloads triggered by an unknown writer.
 const POLICY_RECHECK_MS = 5_000;
+// Minimum gap between a read-only client's state requests prompted by a writer.
+const READ_ONLY_RESYNC_MS = 2_000;
 
 /**
  * Who may change the live document. `open` docs accept any viewKey holder (that
@@ -55,6 +57,11 @@ export interface NostrYjsProviderOptions {
   session: Session;
   /** Loads the current write policy; re-run periodically so roster changes apply. */
   loadWritePolicy: () => Promise<WritePolicy>;
+  /**
+   * A view-only participant: receives writers' changes and presence but never
+   * publishes its own (peers would drop them anyway), only sync requests.
+   */
+  readOnly?: boolean;
 }
 
 /**
@@ -73,6 +80,8 @@ export class NostrYjsProvider {
   private readonly session: Session;
   private readonly conversationKey: Uint8Array;
   private readonly loadWritePolicy: () => Promise<WritePolicy>;
+  private readonly readOnly: boolean;
+  private lastReadOnlyResync = 0;
   // Until the first policy loads, nobody else may write.
   private writePolicy: Promise<WritePolicy> = Promise.resolve({
     open: false,
@@ -136,6 +145,7 @@ export class NostrYjsProvider {
     this.session = options.session;
     this.conversationKey = viewKeyConversationKey(options.viewKey);
     this.loadWritePolicy = options.loadWritePolicy;
+    this.readOnly = !!options.readOnly;
     this.sessionPubkey = options.session.sessionPubkey;
     this.awareness = new Awareness(this.ydoc);
     // Only the session pubkey — names/colors are resolved via attestation +
@@ -148,8 +158,10 @@ export class NostrYjsProvider {
   }
 
   connect(): void {
-    this.ydoc.on("update", this.onDocUpdate);
-    this.awareness.on("update", this.onAwarenessUpdate);
+    if (!this.readOnly) {
+      this.ydoc.on("update", this.onDocUpdate);
+      this.awareness.on("update", this.onAwarenessUpdate);
+    }
     this.awareness.on("change", this.onAwarenessChange);
 
     // Start loading who may write before any remote event can arrive.
@@ -168,6 +180,7 @@ export class NostrYjsProvider {
     if (typeof window !== "undefined") {
       window.addEventListener("online", this.onOnline);
     }
+    if (this.readOnly) return;
     this.heartbeatInterval = setInterval(() => {
       this.publishPresence(
         encodeAwarenessUpdate(this.awareness, [this.ydoc.clientID]),
@@ -222,6 +235,13 @@ export class NostrYjsProvider {
     }
     for (const clientID of clients) this.clientOwners.set(clientID, sender);
     applyAwarenessUpdate(this.awareness, bytes, REMOTE_ORIGIN);
+  }
+
+  private requestStateFromWriter(): void {
+    const now = Date.now();
+    if (now - this.lastReadOnlyResync < READ_ONLY_RESYNC_MS) return;
+    this.lastReadOnlyResync = now;
+    this.sendSyncStep1();
   }
 
   private sendSyncStep1(): void {
@@ -297,6 +317,15 @@ export class NostrYjsProvider {
       // sender can decrypt anyway). Anything else changes the document.
       const messageType = decoding.readVarUint(decoding.createDecoder(bytes));
       if (messageType !== messageYjsSyncStep1 && !canWrite) return;
+      if (this.readOnly) {
+        // Our state is only what writers sent us, so there is nothing to
+        // answer with. A writer's sync request means one just (re)joined:
+        // ask for its state, which a late-joining writer never broadcasts.
+        if (messageType === messageYjsSyncStep1) {
+          if (canWrite) this.requestStateFromWriter();
+          return;
+        }
+      }
       const decoder = decoding.createDecoder(bytes);
       const replyEncoder = encoding.createEncoder();
       readSyncMessage(decoder, replyEncoder, this.ydoc, REMOTE_ORIGIN, (err) =>
@@ -320,8 +349,9 @@ export class NostrYjsProvider {
 
   private publish(kind: number, bytes: Uint8Array): void {
     // A session started while the account was locked has no attestation yet;
-    // add it once the signer is available so peers accept our edits.
-    if (!this.session.attestation) void attestIfPossible(this.session);
+    // add it once the signer is available so peers accept our edits. A
+    // read-only session only asks for state and needs no identity.
+    if (!this.session.attestation && !this.readOnly) void attestIfPossible(this.session);
     const payload = JSON.stringify({
       a: this.session.attestation,
       ...(this.session.editAttestation ? { e: this.session.editAttestation } : {}),
@@ -358,9 +388,11 @@ export class NostrYjsProvider {
       window.removeEventListener("online", this.onOnline);
     }
 
-    const clientId = this.ydoc.clientID;
-    removeAwarenessStates(this.awareness, [clientId], "tab closed");
-    this.publishPresence(encodeAwarenessUpdate(this.awareness, [clientId]));
+    if (!this.readOnly) {
+      const clientId = this.ydoc.clientID;
+      removeAwarenessStates(this.awareness, [clientId], "tab closed");
+      this.publishPresence(encodeAwarenessUpdate(this.awareness, [clientId]));
+    }
 
     this.awareness.destroy();
     this.sub?.close();

@@ -54,7 +54,7 @@ test("capture share modal flow", async ({ page }) => {
   // ── 03: generated link (dialog stays open) ──────────────────────
   await dialog
     .getByRole("switch", { name: "Anyone with the link can edit" })
-    .click();
+    .check();
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
   await expect(dialog.getByText(/Link ready\./)).toBeVisible();
