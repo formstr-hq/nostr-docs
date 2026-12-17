@@ -6,6 +6,8 @@ import type {
   OoxmlRun,
   OoxmlTable,
 } from "./body";
+import { headingLevel, paragraphNode } from "./rich";
+import { alignBlocks } from "./align";
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -45,6 +47,15 @@ function fontFamilyFromNode(node: JSONContent): string | undefined {
 
 function isBold(node: JSONContent): boolean {
   return !!node.marks?.some((mark) => mark.type === "bold");
+}
+
+function hasMark(node: JSONContent, type: string): boolean {
+  return !!node.marks?.some((mark) => mark.type === type);
+}
+
+function hrefFromNode(node: JSONContent): string | undefined {
+  const href = node.marks?.find((mark) => mark.type === "link")?.attrs?.href;
+  return typeof href === "string" && /^(https?|mailto):/i.test(href) ? href : undefined;
 }
 
 function isItalic(node: JSONContent): boolean {
@@ -95,6 +106,10 @@ type RunFormat = {
   color?: string;
   fontFamily?: string;
   halfPoints?: number;
+  underline?: boolean;
+  strike?: boolean;
+  /** New link text: Word's usual blue and underline. */
+  newLink?: boolean;
 };
 
 /**
@@ -106,7 +121,7 @@ function runProperties(
   fallback: string | undefined,
   format: RunFormat,
 ): string | undefined {
-  const { bold, italic, color, fontFamily, halfPoints } = format;
+  const { bold, italic, color, fontFamily, halfPoints, underline, strike, newLink } = format;
   const replaced = new Set(["b", "i", "color"]);
   if (fontFamily) replaced.add("rFonts");
   if (halfPoints) {
@@ -128,6 +143,10 @@ function runProperties(
   if (halfPoints) {
     kept.push(`<w:sz w:val="${halfPoints}"/>`, `<w:szCs w:val="${halfPoints}"/>`);
   }
+  const has = (name: string) => kept.some((element) => localName(element) === name);
+  if ((underline || newLink) && !has("u")) kept.push('<w:u w:val="single"/>');
+  if (strike && !has("strike")) kept.push("<w:strike/>");
+  if (newLink && !color) kept.push('<w:color w:val="0563C1"/>');
   const rank = (element: string) => {
     const index = RPR_ORDER.indexOf(localName(element));
     return index === -1 ? RPR_ORDER.length - 1 : index;
@@ -140,202 +159,189 @@ function runProperties(
   return ordered || undefined;
 }
 
-function inlineRuns(
-  content: JSONContent[] | undefined,
-  fallbackRPr: string | undefined,
-): OoxmlRun[] {
-  const runs: OoxmlRun[] = [];
+/**
+ * For each character of an edited paragraph, the source run it came from:
+ * characters before and after the edit keep their own run, new text takes the
+ * run it was typed into. This is what keeps formatting the editor doesn't show
+ * (highlighting, language, character styles) when only a word changes.
+ */
+function runLookup(source: OoxmlRun[], next: string): (offset: number) => number {
+  const runAt: number[] = [];
+  let before = "";
+  source.forEach((run, index) => {
+    for (let i = 0; i < run.text.length; i += 1) runAt.push(index);
+    before += run.text;
+  });
+  let prefix = 0;
+  while (prefix < before.length && prefix < next.length && before[prefix] === next[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < before.length - prefix &&
+    suffix < next.length - prefix &&
+    before[before.length - 1 - suffix] === next[next.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  return (offset) => {
+    if (runAt.length === 0) return source.length > 0 ? 0 : -1;
+    if (offset < prefix) return runAt[offset];
+    if (offset >= next.length - suffix) return runAt[before.length - (next.length - offset)];
+    return runAt[Math.max(0, Math.min(prefix > 0 ? prefix - 1 : 0, runAt.length - 1))];
+  };
+}
+
+/** The inline content of a block as text pieces with their marks. */
+function textPieces(content: JSONContent[] | undefined): JSONContent[] {
+  const pieces: JSONContent[] = [];
   const visit = (node: JSONContent) => {
-    if (node.type === "text") {
-      runs.push({
-        text: node.text ?? "",
-        bold: isBold(node),
-        italic: isItalic(node),
-        color: colorFromNode(node),
-        rPrXml: runProperties(fallbackRPr, {
-          bold: isBold(node),
-          italic: isItalic(node),
-          color: colorFromNode(node),
-          fontFamily: fontFamilyFromNode(node),
-          halfPoints: halfPointsFromNode(node),
-        }),
-      });
-      return;
-    }
-    if (node.type === "hardBreak") {
-      runs.push({ text: "\n", rPrXml: fallbackRPr });
-      return;
-    }
-    for (const child of node.content ?? []) visit(child);
+    if (node.type === "text") pieces.push(node);
+    else if (node.type === "hardBreak") pieces.push({ type: "text", text: "\n", marks: node.marks });
+    else if (node.type === "encryptedFile") {
+      pieces.push({ type: "text", text: `[${String(node.attrs?.filename || "attachment")}]` });
+    } else for (const child of node.content ?? []) visit(child);
   };
   for (const node of content ?? []) visit(node);
+  return pieces;
+}
+
+function inlineRuns(
+  content: JSONContent[] | undefined,
+  source: OoxmlRun[] = [],
+  fallbackRPr?: string,
+): OoxmlRun[] {
+  const pieces = textPieces(content);
+  const runOf = runLookup(source, pieces.map((piece) => piece.text ?? "").join(""));
+  const runs: OoxmlRun[] = [];
+  let offset = 0;
+  for (const piece of pieces) {
+    const text = piece.text ?? "";
+    for (let start = 0; start < text.length; ) {
+      const origin = runOf(offset + start);
+      let end = start + 1;
+      while (end < text.length && runOf(offset + end) === origin) end += 1;
+      const original = source[origin];
+      const href = hrefFromNode(piece);
+      const keptLink = !!href && original?.href === href;
+      runs.push({
+        text: text.slice(start, end),
+        ...(href ? { href, ...(keptLink ? { linkAttrs: original.linkAttrs } : {}) } : {}),
+        rPrXml: runProperties(original ? original.rPrXml : fallbackRPr, {
+          bold: isBold(piece),
+          italic: isItalic(piece),
+          color: colorFromNode(piece),
+          fontFamily: hasMark(piece, "code") ? "Courier New" : fontFamilyFromNode(piece),
+          halfPoints: halfPointsFromNode(piece),
+          underline: hasMark(piece, "underline"),
+          strike: hasMark(piece, "strike"),
+          newLink: !!href && !keptLink,
+        }),
+      });
+      start = end;
+    }
+    offset += text.length;
+  }
   return runs;
 }
 
-function setParagraphStyle(
-  paragraph: OoxmlParagraph,
-  styleId: string | null,
-): void {
-  let xml = paragraph.pPrXml ?? "";
-  const styleTag = /<w:pStyle\b[^>]*\/>/;
-  if (styleId) {
-    const tag = `<w:pStyle w:val="${styleId}"/>`;
-    xml = styleTag.test(xml) ? xml.replace(styleTag, tag) : tag + xml;
-  } else {
-    xml = xml.replace(styleTag, "");
-  }
-  paragraph.pPrXml = xml || undefined;
-}
+/** CT_PPr child order; Word rejects paragraph properties out of order. */
+const PPR_ORDER = [
+  "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl",
+  "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens",
+  "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN",
+  "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing",
+  "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment",
+  "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange",
+];
 
-function applyParagraph(paragraph: OoxmlParagraph, node: JSONContent): void {
-  const fallbackRPr = paragraph.runs[0]?.rPrXml;
-  paragraph.runs = inlineRuns(node.content, fallbackRPr);
-  paragraph.dirty = true;
-  if (node.type === "heading") {
-    const level = Math.min(6, Math.max(1, Number(node.attrs?.level) || 1));
-    setParagraphStyle(paragraph, `Heading${level}`);
-  } else if (HEADING_STYLE.test(paragraph.styleId ?? "")) {
-    setParagraphStyle(paragraph, "Normal");
-  }
-}
-
-function newParagraph(node: JSONContent): OoxmlParagraph {
-  const level =
-    node.type === "heading"
-      ? Math.min(6, Math.max(1, Number(node.attrs?.level) || 1))
-      : null;
-  const paragraph: OoxmlParagraph = {
-    kind: "paragraph",
-    originalXml: "",
-    pPrXml: level ? `<w:pStyle w:val="Heading${level}"/>` : undefined,
-    runs: inlineRuns(node.content, undefined),
-    styleId: level ? `Heading${level}` : undefined,
-    dirty: true,
+/** Replaces (or, with null, removes) one element of a paragraph's properties. */
+function setPPr(pPrXml: string | undefined, name: string, element: string | null): string | undefined {
+  const rank = (xml: string) => {
+    const index = PPR_ORDER.indexOf(localName(xml));
+    return index === -1 ? PPR_ORDER.length : index;
   };
-  return paragraph;
-}
-
-function applyTable(table: OoxmlTable, node: JSONContent): void {
-  table.dirty = true;
-  const rows = node.content ?? [];
-  table.rows = rows.map((row, rowIndex) => {
-    const originalRow = table.rows[rowIndex];
-    const cells = (row.content ?? []).map((cell, cellIndex) => {
-      const originalCell = originalRow?.cells[cellIndex];
-      const paragraphs = (cell.content ?? [])
-        .filter((block) => block.type === "paragraph" || block.type === "heading")
-        .map((block, paragraphIndex) => {
-          const original = originalCell?.paragraphs[paragraphIndex];
-          if (original) {
-            applyParagraph(original, block);
-            return original;
-          }
-          return newParagraph(block);
-        });
-      const colspan = Number(cell.attrs?.colspan) || undefined;
-      let tcPrXml = originalCell?.tcPrXml;
-      if (colspan) {
-        const span = `<w:gridSpan w:val="${colspan}"/>`;
-        tcPrXml = /<w:gridSpan\b[^>]*\/>/.test(tcPrXml ?? "")
-          ? (tcPrXml ?? "").replace(/<w:gridSpan\b[^>]*\/>/, span)
-          : `${tcPrXml ?? ""}${span}`;
-      } else if (tcPrXml) {
-        tcPrXml = tcPrXml.replace(/<w:gridSpan\b[^>]*\/>/g, "");
-      }
-      return {
-        tcPrXml,
-        paragraphs:
-          paragraphs.length > 0 ? paragraphs : [newParagraph({ type: "paragraph" })],
-      };
-    });
-    return { trPrXml: originalRow?.trPrXml, cells };
-  });
-}
-
-function newTable(node: JSONContent): OoxmlTable {
-  const table: OoxmlTable = {
-    kind: "table",
-    originalXml: "",
-    rows: [],
-    dirty: true,
-  };
-  applyTable(table, node);
-  return table;
-}
-
-function flattenListItems(node: JSONContent): JSONContent[] {
-  return (node.content ?? []).flatMap((item) => item.content ?? []);
-}
-
-/**
- * Apply an edited rich document back onto the parsed OOXML body. Paragraphs and
- * tables are rebuilt; `ooxmlBlock` nodes re-emit their raw XML. Everything else
- * in the package (headers/footers, media, comments, footnotes, styles) is left
- * untouched.
- */
-export function applyRichDocumentToOoxml(
-  parsed: OoxmlDocument,
-  rich: JSONContent,
-): void {
-  const paragraphQueue = parsed.blocks.filter(
-    (block): block is OoxmlParagraph => block.kind === "paragraph",
+  const kept = topLevelElements(pPrXml ?? "").filter((xml) => localName(xml) !== name);
+  if (element) kept.push(element);
+  return (
+    kept
+      .map((xml, index) => ({ xml, index }))
+      .sort((a, b) => rank(a.xml) - rank(b.xml) || a.index - b.index)
+      .map(({ xml }) => xml)
+      .join("") || undefined
   );
-  const tableQueue = parsed.blocks.filter(
-    (block): block is OoxmlTable => block.kind === "table",
-  );
-  const nextParagraph = () => paragraphQueue.shift();
-  const nextTable = () => tableQueue.shift();
-  const blocks: OoxmlBlock[] = [];
+}
 
-  const visit = (node: JSONContent) => {
+/** One block of the edited document, as it goes into the Word body. */
+type Target =
+  | {
+      kind: "paragraph";
+      node: JSONContent;
+      list: boolean;
+      ordered?: number;
+      quote?: boolean;
+      /** The paragraph that ends an imported Word section. */
+      endsSection?: boolean;
+    }
+  | { kind: "table"; node: JSONContent }
+  | { kind: "raw"; xml: string };
+
+const RULE_XML =
+  `<w:p xmlns:w="${W}"><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="999999"/></w:pBdr></w:pPr></w:p>`;
+
+function flatten(nodes: JSONContent[] | undefined): Target[] {
+  const out: Target[] = [];
+  const visit = (node: JSONContent, context: { list?: boolean; ordered?: number; quote?: boolean }) => {
     switch (node.type) {
       case "ooxmlBlock":
       case "ooxmlImage":
-        blocks.push({ kind: "raw", xml: String(node.attrs?.xml ?? "") });
+        if (node.attrs?.xml) out.push({ kind: "raw", xml: String(node.attrs.xml) });
         return;
       case "heading":
-      case "paragraph": {
-        const paragraph = nextParagraph();
-        if (paragraph) {
-          applyParagraph(paragraph, node);
-          blocks.push(paragraph);
-        } else {
-          blocks.push(newParagraph(node));
-        }
+      case "paragraph":
+        out.push({ kind: "paragraph", node, list: !!context.list, ordered: context.ordered, quote: context.quote });
         return;
-      }
       case "bulletList":
-      case "orderedList": {
-        for (const item of flattenListItems(node)) {
-          const paragraphNode =
-            item.type === "paragraph" || item.type === "heading"
-              ? item
-              : { type: "paragraph", content: item.content };
-          const paragraph = nextParagraph();
-          if (paragraph) {
-            applyParagraph(paragraph, paragraphNode);
-            blocks.push(paragraph);
-          } else {
-            blocks.push(newParagraph(paragraphNode));
-          }
+      case "orderedList":
+        (node.content ?? []).forEach((item, index) => {
+          const ordered = node.type === "orderedList" ? (Number(node.attrs?.start) || 1) + index : undefined;
+          for (const child of item.content ?? []) visit(child, { ...context, list: true, ordered });
+        });
+        return;
+      case "codeBlock": {
+        const text = (node.content ?? []).map((child) => child.text ?? "").join("");
+        for (const line of text.split("\n")) {
+          out.push({
+            kind: "paragraph",
+            list: false,
+            node: {
+              type: "paragraph",
+              ...(line ? { content: [{ type: "text", text: line, marks: [{ type: "code" }] }] } : {}),
+            },
+          });
         }
         return;
       }
-      case "table": {
-        const table = nextTable();
-        if (table) {
-          applyTable(table, node);
-          blocks.push(table);
-        } else {
-          blocks.push(newTable(node));
-        }
+      case "nostrForm":
+        out.push({
+          kind: "paragraph",
+          list: false,
+          node: { type: "paragraph", content: [{ type: "text", text: "[Formstr form]" }] },
+        });
         return;
-      }
+      case "horizontalRule":
+        out.push({ kind: "raw", xml: RULE_XML });
+        return;
+      case "table":
+        out.push({ kind: "table", node });
+        return;
       case "pageBreak": {
         const section = node.attrs?.section as { imported?: boolean } | null | undefined;
         // An imported section break's sectPr paragraph is already in the body.
-        if (section?.imported) return;
-        blocks.push({
+        if (section?.imported) {
+          const last = out.at(-1);
+          if (last?.kind === "paragraph") last.endsSection = true;
+          return;
+        }
+        out.push({
           kind: "raw",
           xml: section
             ? // A new section: its sectPr (filled in per section on export)
@@ -345,18 +351,374 @@ export function applyRichDocumentToOoxml(
         });
         return;
       }
-      case "columns":
-      case "column":
-        for (const child of node.content ?? []) visit(child);
+      // Bands are written to their own parts.
+      case "pageHeader":
+      case "pageFooter":
         return;
       case "blockquote":
-        for (const child of node.content ?? []) visit(child);
+        for (const child of node.content ?? []) visit(child, { ...context, quote: true });
         return;
       default:
-        for (const child of node.content ?? []) visit(child);
+        for (const child of node.content ?? []) visit(child, context);
     }
   };
+  for (const node of nodes ?? []) visit(node, {});
+  return out;
+}
 
-  for (const node of rich.content ?? []) visit(node);
-  parsed.blocks = blocks;
+/** What a paragraph says and shows, so an untouched one is recognised. */
+function paragraphPrint(node: JSONContent, list: boolean, quote = false, endsSection = false): string {
+  const runs: [string, string][] = [];
+  for (const piece of textPieces(node.content)) {
+    const marks = [
+      isBold(piece) && "b",
+      isItalic(piece) && "i",
+      hasMark(piece, "underline") && "u",
+      hasMark(piece, "strike") && "s",
+      hasMark(piece, "code") && "code",
+      hrefFromNode(piece) && `a:${hrefFromNode(piece)}`,
+      colorFromNode(piece) && `c:${colorFromNode(piece)}`,
+      fontFamilyFromNode(piece) && `f:${fontFamilyFromNode(piece)}`,
+      halfPointsFromNode(piece) && `z:${halfPointsFromNode(piece)}`,
+    ]
+      .filter(Boolean)
+      .join(",");
+    const last = runs.at(-1);
+    if (last && last[1] === marks) last[0] += piece.text ?? "";
+    else if (piece.text) runs.push([piece.text, marks]);
+  }
+  const align = node.attrs?.textAlign;
+  return JSON.stringify([
+    node.type === "heading" ? Number(node.attrs?.level) || 1 : 0,
+    list,
+    align && align !== "left" ? align : "",
+    Number(node.attrs?.indent) || 0,
+    quote,
+    endsSection,
+    runs,
+  ]);
+}
+
+/** A table's or row's text with its cells apart, for comparing. */
+function tableText(node: JSONContent): string {
+  return (node.type === "table" || node.type === "tableRow" ? (node.content ?? []) : [])
+    .map((child) => (child.type === "tableRow" ? tableText(child) : (child.content ?? []).map(plainText).join(" ")))
+    .join(" ");
+}
+
+function plainText(node: JSONContent): string {
+  return node.text ?? (node.content ?? []).map(plainText).join("");
+}
+
+const endsSection = (paragraph: OoxmlParagraph) => !!paragraph.pPrXml?.includes("sectPr");
+
+/** Numbered paragraphs inside a table cell are shown as plain ones, so there `inCell` ignores the numbering. */
+function sourceParagraphPrint(paragraph: OoxmlParagraph, inCell = false): string {
+  return paragraphPrint(paragraphNode(paragraph), !inCell && !!paragraph.numbered, false, endsSection(paragraph));
+}
+
+const cellBlocks = (cell: JSONContent) =>
+  flatten(cell.content).filter((target) => target.kind === "paragraph");
+
+function rowPrint(row: JSONContent): string {
+  return JSON.stringify(
+    (row.content ?? []).map((cell) => [
+      Number(cell.attrs?.colspan) || 1,
+      ...cellBlocks(cell).map((target) =>
+        target.kind === "paragraph" ? paragraphPrint(target.node, target.list, target.quote) : "",
+      ),
+    ]),
+  );
+}
+
+function sourceRowPrint(row: OoxmlTable["rows"][number]): string {
+  return JSON.stringify(
+    row.cells.map((cell) => [
+      cell.colspan ?? 1,
+      ...(cell.paragraphs.length > 0
+        ? cell.paragraphs.map((paragraph) => sourceParagraphPrint(paragraph, true))
+        : [paragraphPrint({ type: "paragraph" }, false)]),
+    ]),
+  );
+}
+
+function setParagraphStyle(
+  paragraph: OoxmlParagraph,
+  styleId: string | null,
+): void {
+  paragraph.pPrXml = setPPr(
+    paragraph.pPrXml,
+    "pStyle",
+    styleId ? `<w:pStyle w:val="${styleId}"/>` : null,
+  );
+}
+
+type ParagraphTarget = Extract<Target, { kind: "paragraph" }>;
+
+/** Paragraph properties a new paragraph takes over from the one before it. */
+function inheritedPPr(previous: OoxmlParagraph | undefined): string | undefined {
+  let xml = previous?.pPrXml;
+  for (const name of ["sectPr", "pageBreakBefore", "pPrChange", "numPr"]) xml = setPPr(xml, name, null);
+  if (HEADING_STYLE.test(previous?.styleId ?? "")) xml = setPPr(xml, "pStyle", null);
+  return xml;
+}
+
+/**
+ * A rewritten paragraph: `source` (when it existed before) keeps everything
+ * the editor doesn't show; a new one takes after its neighbour, as in Word.
+ */
+function writeParagraph(
+  target: ParagraphTarget,
+  source: OoxmlParagraph | undefined,
+  context: { previous?: OoxmlParagraph; list?: OoxmlParagraph; inCell?: boolean },
+): OoxmlParagraph {
+  const { node } = target;
+  const paragraph: OoxmlParagraph = source
+    ? { ...source }
+    : {
+        kind: "paragraph",
+        originalXml: "",
+        runs: [],
+        pPrXml:
+          target.list && context.list
+            ? setPPr(context.list.pPrXml, "sectPr", null)
+            : node.type === "heading"
+              ? undefined
+              : inheritedPPr(context.previous),
+        dirty: true,
+      };
+  const neighbour =
+    source || node.type === "heading" || HEADING_STYLE.test(context.previous?.styleId ?? "")
+      ? undefined
+      : (target.list && context.list ? context.list : context.previous)?.runs.at(-1)?.rPrXml;
+  // A new paragraph after a link doesn't start as one.
+  const fallback = neighbour?.includes('w:rStyle') ? undefined : neighbour;
+  paragraph.runs = inlineRuns(node.content, source?.runs, fallback);
+  paragraph.dirty = true;
+
+  const level =
+    node.type === "heading" ? Math.min(6, Math.max(1, Number(node.attrs?.level) || 1)) : null;
+  if (level) {
+    if (!source || headingLevel(source.styleId) !== level) {
+      setParagraphStyle(paragraph, `Heading${level}`);
+      paragraph.styleId = `Heading${level}`;
+    }
+  } else if (source && HEADING_STYLE.test(source.styleId ?? "")) {
+    setParagraphStyle(paragraph, null);
+    paragraph.styleId = undefined;
+  } else if (!source) {
+    paragraph.styleId = /<w:pStyle\b[^>]*w:val="([^"]+)"/.exec(paragraph.pPrXml ?? "")?.[1];
+  }
+
+  if (target.list && !/<w:numPr[\s>/]/.test(paragraph.pPrXml ?? "")) {
+    if (context.list) {
+      const numPr = topLevelElements(context.list.pPrXml ?? "").find((xml) => localName(xml) === "numPr");
+      paragraph.pPrXml = setPPr(paragraph.pPrXml, "numPr", numPr ?? null);
+    } else {
+      // The document has no list to take numbering from: a hanging bullet.
+      const bullet = target.ordered ? `${target.ordered}.\t` : "\u2022\t";
+      paragraph.runs.unshift({ text: bullet });
+      paragraph.pPrXml = setPPr(paragraph.pPrXml, "ind", '<w:ind w:left="720" w:hanging="360"/>');
+    }
+  } else if (!target.list && source?.numbered && !context.inCell) {
+    paragraph.pPrXml = setPPr(paragraph.pPrXml, "numPr", null);
+  }
+  paragraph.numbered = target.list && /<w:numPr[\s>/]/.test(paragraph.pPrXml ?? "");
+
+  const align = node.attrs?.textAlign;
+  if (align === "center" || align === "right" || align === "justify") {
+    paragraph.pPrXml = setPPr(paragraph.pPrXml, "jc", `<w:jc w:val="${align === "justify" ? "both" : align}"/>`);
+  } else if (align === "left" || (!source && align == null)) {
+    paragraph.pPrXml = setPPr(paragraph.pPrXml, "jc", null);
+  }
+  const indent = (Number(node.attrs?.indent) || 0) * 360 + (target.quote ? 720 : 0);
+  if (indent > 0 && !target.list) {
+    paragraph.pPrXml = setPPr(paragraph.pPrXml, "ind", `<w:ind w:left="${indent}"/>`);
+  }
+  return paragraph;
+}
+
+/** Paragraphs of a table cell: untouched ones keep their exact XML. */
+function writeParagraphs(
+  source: OoxmlParagraph[],
+  targets: ParagraphTarget[],
+  list: OoxmlParagraph | undefined,
+): OoxmlParagraph[] {
+  const matches = alignBlocks(
+    source.map((paragraph) => ({ print: sourceParagraphPrint(paragraph, true), text: plainText(paragraphNode(paragraph)), kind: "p" })),
+    targets.map((target) => ({
+      print: paragraphPrint(target.node, target.list, target.quote, target.endsSection),
+      text: plainText(target.node),
+      kind: "p",
+    })),
+  );
+  let previous: OoxmlParagraph | undefined;
+  return targets.map((target, index) => {
+    const match = matches[index];
+    previous =
+      match?.same
+        ? source[match.source]
+        : writeParagraph(target, match ? source[match.source] : undefined, { previous: previous ?? source[0], list, inCell: true });
+    return previous;
+  });
+}
+
+const GRID_BORDERS = ["top", "left", "bottom", "right", "insideH", "insideV"]
+  .map((side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`)
+  .join("");
+
+function writeTable(
+  node: JSONContent,
+  source: OoxmlTable | undefined,
+  list: OoxmlParagraph | undefined,
+): OoxmlTable {
+  const rows = node.content ?? [];
+  const sourceRows = source?.rows ?? [];
+  const matches = alignBlocks(
+    sourceRows.map((row) => ({
+      print: sourceRowPrint(row),
+      text: row.cells.flatMap((cell) => cell.paragraphs.map((p) => plainText(paragraphNode(p)))).join(" "),
+      kind: "r",
+    })),
+    rows.map((row) => ({ print: rowPrint(row), text: tableText(row), kind: "r" })),
+  );
+  const columnsOf = (cells: { colspan?: number }[]) =>
+    cells.reduce((sum, cell) => sum + (cell.colspan ?? 1), 0);
+  const written = rows.map((row, rowIndex) => {
+    const match = matches[rowIndex];
+    const original = match ? sourceRows[match.source] : undefined;
+    if (match?.same && original) return original;
+    const cells = (row.content ?? []).map((cell, cellIndex) => {
+      const originalCell =
+        original?.cells[cellIndex] ??
+        // A new row looks like the one before it.
+        (original ? undefined : sourceRows.at(-1)?.cells[cellIndex]);
+      const targets = cellBlocks(cell) as ParagraphTarget[];
+      const paragraphs = writeParagraphs(original ? (originalCell?.paragraphs ?? []) : [], targets, list);
+      const colspan = Number(cell.attrs?.colspan) || 1;
+      let tcPrXml = originalCell?.tcPrXml;
+      if ((originalCell?.colspan ?? 1) !== colspan) {
+        const span = colspan > 1 ? `<w:gridSpan w:val="${colspan}"/>` : "";
+        const kept = topLevelElements(tcPrXml ?? "").filter((xml) => localName(xml) !== "gridSpan");
+        const at = kept.findIndex((xml) => !["cnfStyle", "tcW"].includes(localName(xml)));
+        kept.splice(at === -1 ? kept.length : at, 0, span);
+        tcPrXml = kept.join("");
+      }
+      return {
+        tcPrXml: tcPrXml || undefined,
+        ...(colspan > 1 ? { colspan } : {}),
+        paragraphs:
+          paragraphs.length > 0
+            ? paragraphs
+            : [{ kind: "paragraph" as const, originalXml: "", runs: [], dirty: true }],
+      };
+    });
+    return { trPrXml: original?.trPrXml, cells };
+  });
+  const columns = Math.max(1, ...written.map((row) => columnsOf(row.cells)));
+  const gridChanged = !source || columns !== Math.max(1, ...sourceRows.map((row) => columnsOf(row.cells)));
+  return {
+    kind: "table",
+    originalXml: "",
+    tblPrXml:
+      source?.tblPrXml ?? `<w:tblW w:w="0" w:type="auto"/><w:tblBorders>${GRID_BORDERS}</w:tblBorders>`,
+    tblGridXml: gridChanged
+      ? `<w:gridCol w:w="${Math.floor(9360 / columns)}"/>`.repeat(columns)
+      : source?.tblGridXml,
+    rows: written,
+    dirty: true,
+  };
+}
+
+/**
+ * Apply an edited rich document back onto the parsed OOXML body.
+ *
+ * The edited blocks are matched with the original ones by what they say, not by
+ * position: every block that didn't change is written back exactly as it was,
+ * an edited paragraph keeps the properties the editor doesn't show, and a new
+ * one takes after its neighbour. `ooxmlBlock` nodes re-emit their raw XML, and
+ * everything else in the package (headers/footers, media, comments, footnotes,
+ * styles) is left untouched.
+ */
+export function applyRichDocumentToOoxml(
+  parsed: OoxmlDocument,
+  rich: JSONContent,
+): void {
+  const source = parsed.blocks.filter(
+    (block): block is OoxmlParagraph | OoxmlTable =>
+      block.kind === "paragraph" || block.kind === "table",
+  );
+  const targets = flatten(rich.content);
+  // The editor keeps an empty line to type in at the end; it isn't part of the
+  // document unless the file already ended with one.
+  const isEmptyLine = (target: Target | undefined) =>
+    target?.kind === "paragraph" &&
+    target.node.type === "paragraph" &&
+    !target.list &&
+    !target.endsSection &&
+    !target.node.content?.length;
+  const last = parsed.blocks.at(-1);
+  const endedEmpty = last?.kind === "paragraph" && !paragraphNode(last).content?.length;
+  while (!endedEmpty && targets.length > 1 && isEmptyLine(targets.at(-1))) targets.pop();
+  const matches = alignBlocks(
+    source.map((block) =>
+      block.kind === "paragraph"
+        ? { print: sourceParagraphPrint(block), text: plainText(paragraphNode(block)), kind: "p" }
+        : {
+            print: JSON.stringify(block.rows.map(sourceRowPrint)),
+            text: block.rows
+              .flatMap((row) => row.cells.flatMap((cell) => cell.paragraphs.map((p) => plainText(paragraphNode(p)))))
+              .join(" "),
+            kind: "t",
+          },
+    ),
+    targets.map((target) =>
+      target.kind === "paragraph"
+        ? {
+            print: paragraphPrint(target.node, target.list, target.quote, target.endsSection),
+            text: plainText(target.node),
+            kind: "p",
+          }
+        : target.kind === "table"
+          ? {
+              print: JSON.stringify((target.node.content ?? []).map(rowPrint)),
+              text: tableText(target.node),
+              kind: "t",
+            }
+          : { print: "", text: "", kind: "raw" },
+    ),
+  );
+
+  const anyList = source.find(
+    (block): block is OoxmlParagraph => block.kind === "paragraph" && !!block.numbered,
+  );
+  const firstBody = source.find(
+    (block): block is OoxmlParagraph =>
+      block.kind === "paragraph" && !block.numbered && !HEADING_STYLE.test(block.styleId ?? ""),
+  );
+  let previous = firstBody;
+  let list = anyList;
+  parsed.blocks = targets.map((target, index): OoxmlBlock => {
+    if (target.kind === "raw") return { kind: "raw", xml: target.xml };
+    const match = matches[index];
+    const original = match ? source[match.source] : undefined;
+    if (match?.same && original) {
+      if (original.kind === "paragraph") {
+        if (original.numbered) list = original;
+        else if (!HEADING_STYLE.test(original.styleId ?? "")) previous = original;
+      }
+      return original;
+    }
+    if (target.kind === "table") {
+      return writeTable(target.node, original?.kind === "table" ? original : undefined, list);
+    }
+    const paragraph = writeParagraph(
+      target,
+      original?.kind === "paragraph" ? original : undefined,
+      { previous, list },
+    );
+    if (paragraph.numbered) list = paragraph;
+    else if (!target.list && target.node.type === "paragraph") previous = paragraph;
+    return paragraph;
+  });
 }

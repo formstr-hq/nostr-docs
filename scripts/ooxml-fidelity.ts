@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DEFAULT_PAGE_LAYOUT } from "../src/lib/docLayout";
+import { parseXml } from "../src/lib/ooxml/xml";
 import { bandText } from "../src/lib/headerFooterDoc";
 import { importHeaderFooters } from "../src/lib/ooxml/headerFooter";
 import { writeBandsToPackage } from "../src/lib/ooxml/headerFooterWriter";
@@ -20,10 +21,14 @@ import {
   paragraphText,
   serializeDocumentXml,
   setParagraphText,
+  type OoxmlDocument,
   type OoxmlParagraph,
   type OoxmlTable,
 } from "../src/lib/ooxml/body";
-import { pageSetupToLayout, parsePageSetup } from "../src/lib/ooxml/sections";
+import { applyRichDocumentToOoxml } from "../src/lib/ooxml/writer";
+import { ooxmlToRichDocument } from "../src/lib/ooxml/rich";
+import { embedNewImages } from "../src/lib/ooxml/bodyImages";
+import { applyLayoutToSection, pageSetupToLayout, parsePageSetup, sectionFromElement } from "../src/lib/ooxml/sections";
 
 const fixtureDir = join(process.cwd(), "tests/fixtures/docx");
 const fixtures = ["letterhead.docx", "report.docx", "resume-sidebar.docx"];
@@ -266,3 +271,202 @@ for (const fixture of fixtures) {
     );
   }
 }
+
+
+// ---- Saving an edited document back into its Word file -----------------------------------------
+
+let failures = 0;
+function check(label: string, ok: boolean, detail = ""): void {
+  if (!ok) {
+    failures += 1;
+    process.exitCode = 1;
+  }
+  console.log(`${label}: ${ok ? "OK" : `FAILED ${detail}`}`);
+}
+
+const blockXml = (block: ReturnType<typeof parseDocumentXml>["blocks"][number]) =>
+  block.kind === "raw" || block.kind === "image" ? block.xml : block.originalXml;
+
+const paragraphNodeOf = (text: string): JSONContent => ({
+  type: "paragraph",
+  content: [{ type: "text", text }],
+});
+
+for (const fixture of fixtures) {
+  console.log(`\n== save back: ${fixture} ==`);
+  const pkg = await DocxPackage.load(readFileSync(join(fixtureDir, fixture)));
+  const xml = await pkg.text("word/document.xml");
+  const rich = () => ooxmlToRichDocument(parseDocumentXml(xml));
+  const originals = parseDocumentXml(xml).blocks.map(blockXml);
+
+  const untouched = parseDocumentXml(xml);
+  applyRichDocumentToOoxml(untouched, rich());
+  check(
+    "no edits",
+    untouched.blocks.length === originals.length &&
+      untouched.blocks.every((block, i) => blockXml(block) === originals[i] && !("dirty" in block && block.dirty)),
+    `${untouched.blocks.length} blocks, ${originals.length} before`,
+  );
+
+  // A new paragraph at the top must not shift anything below it.
+  const inserted = parseDocumentXml(xml);
+  const doc = rich();
+  applyRichDocumentToOoxml(inserted, { ...doc, content: [paragraphNodeOf("Added at the top"), ...(doc.content ?? [])] });
+  check(
+    "insert at the top keeps every other block verbatim",
+    inserted.blocks.length === originals.length + 1 &&
+      inserted.blocks.slice(1).every((block, i) => blockXml(block) === originals[i] && !("dirty" in block && block.dirty)),
+  );
+
+  // Removing a block removes only that one.
+  const removed = parseDocumentXml(xml);
+  const all = rich().content ?? [];
+  const victim = all.findIndex((node) => node.type === "paragraph" && node.content?.length);
+  if (victim !== -1 && all.length === originals.length) {
+    applyRichDocumentToOoxml(removed, { type: "doc", content: all.filter((_, i) => i !== victim) });
+    const expected = originals.filter((_, i) => i !== victim);
+    check(
+      "removing a paragraph removes only it",
+      removed.blocks.length === expected.length && removed.blocks.every((block, i) => blockXml(block) === expected[i]),
+    );
+  }
+}
+
+{
+  console.log("\n== save back: formatting the editor doesn't show ==");
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const body = [
+    '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:keepNext/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p>',
+    '<w:p><w:bookmarkStart w:id="1" w:name="here"/><w:r><w:t xml:space="preserve">Plain then </w:t></w:r><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>marked</w:t></w:r><w:r><w:t xml:space="preserve"> and the end.</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>',
+    '<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:hyperlink r:id="rId9"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>our site</w:t></w:r></w:hyperlink><w:r><w:t>.</w:t></w:r></w:p>',
+    '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>First item</w:t></w:r></w:p>',
+    '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Second item</w:t></w:r></w:p>',
+    '<w:p><w:r><w:t>Before</w:t><w:br w:type="page"/></w:r></w:p>',
+    '<w:tbl><w:tblPr><w:tblStyle w:val="Fancy"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>' +
+      '<w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:fill="EEEEEE"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>',
+  ];
+  const xml = `<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${body.join("")}</w:body></w:document>`;
+  const links = new Map([["rId9", "https://formstr.app"]]);
+  const doc = ooxmlToRichDocument(parseDocumentXml(xml, links));
+  const apply = (edit: (nodes: JSONContent[]) => JSONContent[]) => {
+    const parsed = parseDocumentXml(xml, links);
+    applyRichDocumentToOoxml(parsed, { type: "doc", content: edit(structuredClone(doc.content ?? [])) });
+    return serializeDocumentXml(parsed);
+  };
+  const findText = (nodes: JSONContent[], text: string): JSONContent => {
+    for (const node of nodes) {
+      if (node.type === "text" && node.text?.includes(text)) return node;
+      if (node.content) {
+        const found = findText(node.content, text);
+        if (found.text) return found;
+      }
+    }
+    return {};
+  };
+
+  const edited = apply((nodes) => {
+    const text = findText(nodes, "end.");
+    text.text = text.text!.replace("end.", "finish.");
+    return nodes;
+  });
+  check("editing a word keeps highlighting", edited.includes('<w:highlight w:val="yellow"/>') && edited.includes("finish."), edited);
+  check("editing keeps bookmarks", edited.includes('w:name="here"'));
+
+  const linked = apply((nodes) => {
+    findText(nodes, "our site").text = "our new site";
+    return nodes;
+  });
+  check("an edited link stays the same link", /<w:hyperlink[^>]*r:id="rId9"/.test(linked) && linked.includes("our new site"), linked);
+
+  const listed = apply((nodes) => {
+    const list = nodes.find((node) => node.type === "bulletList" || node.type === "orderedList")!;
+    list.content!.splice(1, 0, { type: "listItem", content: [paragraphNodeOf("In between")] });
+    return nodes;
+  });
+  check("a new list item is numbered like its neighbours", (listed.match(/<w:numId w:val="3"\/>/g) ?? []).length === 3, listed);
+
+  const breaks = apply((nodes) => [...nodes, paragraphNodeOf("More")]);
+  check("page breaks survive", breaks.includes('w:type="page"'));
+
+  const rowed = apply((nodes) => {
+    const table = nodes.find((node) => node.type === "table")!;
+    table.content!.push({
+      type: "tableRow",
+      content: [
+        { type: "tableCell", content: [paragraphNodeOf("C")] },
+        { type: "tableCell", content: [paragraphNodeOf("D")] },
+      ],
+    });
+    return nodes;
+  });
+  check("a new table row keeps the table's style", rowed.includes('w:val="Fancy"') && rowed.includes(">D<") && (rowed.match(/<w:tr[ >]/g) ?? []).length === 2, rowed);
+
+  const rich = apply((nodes) => [
+    ...nodes,
+    { type: "paragraph", attrs: { textAlign: "center" }, content: [{ type: "text", text: "Under", marks: [{ type: "underline" }] }] },
+    { type: "codeBlock", content: [{ type: "text", text: "let a = 1;\nlet b = 2;" }] },
+    { type: "horizontalRule" },
+    { type: "paragraph", content: [{ type: "text", text: "new link", marks: [{ type: "link", attrs: { href: "https://example.com/?a=1&b=2" } }] }] },
+  ]);
+  check("underline and alignment are written", rich.includes('<w:u w:val="single"/>') && rich.includes('<w:jc w:val="center"/>'), rich);
+  check("code lines are written", rich.includes("let a = 1;") && rich.includes("let b = 2;"));
+  const reread = ooxmlToRichDocument(parseDocumentXml(rich, links));
+  check("a new link reads back as a link", JSON.stringify(reread).includes("https://example.com/?a=1&b=2"), rich);
+
+  // Page setup is only written where it was changed.
+  const custom =
+    '<w:sectPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:pgSz w:w="9000" w:h="13000"/><w:pgMar w:top="1134" w:right="1701" w:bottom="1134" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>';
+  const shown = pageSetupToLayout(
+    { section: sectionFromElement(parseXml(custom).documentElement!), headers: [], footers: [] },
+    DEFAULT_PAGE_LAYOUT,
+  );
+  const setup = { sectPrXml: custom } as OoxmlDocument;
+  applyLayoutToSection(setup, shown);
+  check("an unchanged custom page size and margins stay exact", setup.sectPrXml === custom, setup.sectPrXml);
+  applyLayoutToSection(setup, { ...shown, margins: { ...shown.margins, left: 1 } });
+  check(
+    "a changed margin changes only itself",
+    setup.sectPrXml?.replace('w:left="1440"', 'w:left="1701"') === custom,
+    setup.sectPrXml,
+  );
+
+  // The editor's empty last line isn't added to the file.
+  const ended = parseDocumentXml(serializeDocumentXml(parseDocumentXml(rich, links)), links);
+  const before = serializeDocumentXml(ended);
+  const shownDoc = ooxmlToRichDocument(ended);
+  applyRichDocumentToOoxml(ended, { ...shownDoc, content: [...(shownDoc.content ?? []), { type: "paragraph" }] });
+  check("the editor's empty last line isn't saved", serializeDocumentXml(ended) === before);
+
+  // Pictures added in the editor go into the package.
+  const pkg = await DocxPackage.load(readFileSync(join(fixtureDir, "report.docx")));
+  const png =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const withImage = await embedNewImages(
+    pkg,
+    {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Before " },
+            { type: "encryptedFile", attrs: { src: png, mimeType: "image/png", filename: "dot.png" } },
+            { type: "text", text: " after" },
+          ],
+        },
+      ],
+    },
+    loadDataUrlImage,
+  );
+  check(
+    "a picture added in a line of text is embedded",
+    withImage.content?.length === 3 &&
+      withImage.content[1].type === "ooxmlImage" &&
+      pkg.listParts().some((part) => part.startsWith("word/media/pages_image")) &&
+      (await pkg.text("word/_rels/document.xml.rels")).includes("rIdPagespages_image1png") &&
+      (await pkg.text("[Content_Types].xml")).includes('"png"'),
+  );
+}
+
+console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

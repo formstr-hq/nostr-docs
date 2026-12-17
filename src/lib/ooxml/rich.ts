@@ -6,7 +6,7 @@ import type {
   OoxmlTable,
 } from "./body";
 
-function headingLevel(styleId: string | undefined): number | null {
+export function headingLevel(styleId: string | undefined): number | null {
   if (!styleId) return null;
   const normalized = styleId.replace(/[\s_-]/g, "").toLowerCase();
   if (normalized === "title") return 1;
@@ -22,6 +22,7 @@ function marksForRun(run: OoxmlRun): JSONContent["marks"] | undefined {
   if (run.color) {
     marks.push({ type: "textStyle", attrs: { color: `#${run.color}` } });
   }
+  if (run.href) marks.push({ type: "link", attrs: { href: run.href } });
   return marks.length > 0 ? marks : undefined;
 }
 
@@ -35,12 +36,25 @@ function textFromRuns(runs: OoxmlRun[]): JSONContent[] {
     }));
 }
 
-function paragraphNode(paragraph: OoxmlParagraph): JSONContent {
+/** Alignment set on the paragraph itself (w:jc), as the editor names it. */
+export function paragraphAlign(pPrXml: string | undefined): string | null {
+  const value = /<w:jc\b[^>]*w:val="([^"]+)"/.exec(pPrXml ?? "")?.[1];
+  if (value === "center") return "center";
+  if (value === "right" || value === "end") return "right";
+  if (value === "both") return "justify";
+  return null;
+}
+
+export function paragraphNode(paragraph: OoxmlParagraph): JSONContent {
   const level = headingLevel(paragraph.styleId);
   const content = textFromRuns(paragraph.runs);
-  return level
-    ? { type: "heading", attrs: { level }, content }
-    : { type: "paragraph", ...(content.length > 0 ? { content } : {}) };
+  const textAlign = paragraphAlign(paragraph.pPrXml);
+  const attrs = { ...(level ? { level } : {}), ...(textAlign ? { textAlign } : {}) };
+  return {
+    type: level ? "heading" : "paragraph",
+    ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
+    ...(level || content.length > 0 ? { content } : {}),
+  };
 }
 
 function listNode(paragraphs: OoxmlParagraph[]): JSONContent {
@@ -78,6 +92,7 @@ function rawLabel(xml: string): string {
   ) {
     return "image or drawing";
   }
+  if (/<w:br\b[^>]*w:type="page"/.test(xml)) return "page break";
   if (/<w:tbl[\s>]/.test(xml)) return "table";
   if (/<w:footnoteReference[\s>]/.test(xml)) return "footnote";
   if (/<w:commentReference[\s>]/.test(xml)) return "comment";

@@ -504,7 +504,7 @@ function relsXml(rels: PartContext["rels"]): string {
 }
 
 /** Add a <Default> / <Override> to [Content_Types].xml if missing. */
-async function ensureContentTypes(
+export async function ensureContentTypes(
   pkg: DocxPackage,
   overrides: { partName: string; type: string }[],
   defaults: { ext: string; type: string }[],
