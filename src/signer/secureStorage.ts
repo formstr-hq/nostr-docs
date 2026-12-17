@@ -1,6 +1,8 @@
 // Secure storage abstraction for native platforms.
-// Tauri (desktop): tauri-plugin-store (app data dir, sandboxed per-app)
+// Tauri (desktop): the app's encrypted key file (its key is in the OS keychain)
 // Capacitor (Android): capacitor-secure-storage-plugin (Android Keystore)
+
+import { kvGet, kvRemove, kvSet } from "../lib/storage/kv";
 
 const NSEC_KEY = "formstr:nsec";
 
@@ -14,10 +16,7 @@ export { isCapacitor };
 
 export async function saveNsec(nsec: string): Promise<void> {
   if (isTauri) {
-    const { load } = await import("@tauri-apps/plugin-store");
-    const store = await load("secure-store.json");
-    await store.set(NSEC_KEY, nsec);
-    await store.save();
+    kvSet(NSEC_KEY, nsec);
   } else if (isCapacitor) {
     const { SecureStoragePlugin } = await import(
       "capacitor-secure-storage-plugin"
@@ -28,9 +27,7 @@ export async function saveNsec(nsec: string): Promise<void> {
 
 export async function loadNsec(): Promise<string | null> {
   if (isTauri) {
-    const { load } = await import("@tauri-apps/plugin-store");
-    const store = await load("secure-store.json");
-    return (await store.get<string>(NSEC_KEY)) ?? null;
+    return kvGet(NSEC_KEY);
   } else if (isCapacitor) {
     const { SecureStoragePlugin } = await import(
       "capacitor-secure-storage-plugin"
@@ -47,10 +44,7 @@ export async function loadNsec(): Promise<string | null> {
 
 export async function removeNsec(): Promise<void> {
   if (isTauri) {
-    const { load } = await import("@tauri-apps/plugin-store");
-    const store = await load("secure-store.json");
-    await store.delete(NSEC_KEY);
-    await store.save();
+    kvRemove(NSEC_KEY);
   } else if (isCapacitor) {
     const { SecureStoragePlugin } = await import(
       "capacitor-secure-storage-plugin"

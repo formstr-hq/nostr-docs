@@ -5,6 +5,7 @@
 // HTML/PDF/DOCX; this one is the "backup everything" path and stays lossless —
 // each page is written verbatim as its raw Markdown source.
 
+import { saveFile } from "../lib/platform";
 import JSZip from "jszip";
 
 export type ExportPageEntry = {
@@ -71,15 +72,6 @@ export async function buildPagesZip(entries: ExportPageEntry[]): Promise<Blob> {
 export async function exportPagesAsZip(entries: ExportPageEntry[]): Promise<number> {
   const blob = await buildPagesZip(entries);
   const stamp = new Date().toISOString().slice(0, 10);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `pages-backup-${stamp}.zip`;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => {
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, 100);
+  await saveFile(`pages-backup-${stamp}.zip`, blob);
   return assignFilenames(entries).length;
 }

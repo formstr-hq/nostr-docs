@@ -1,4 +1,5 @@
 import { isCapacitor } from "../../signer/secureStorage";
+import { downloadCacheIndexedDB } from "../storage/kv";
 
 const IDB_NAME = "formstr-dictation-models-v1";
 const IDB_STORE = "models";
@@ -6,7 +7,7 @@ const MODEL_DIR = "dictation-models";
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
+    const req = downloadCacheIndexedDB().open(IDB_NAME, 1);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)) {
@@ -75,7 +76,7 @@ function idbDelete(key: string): Promise<void> {
 
 function idbClear(): Promise<void> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.deleteDatabase(IDB_NAME);
+    const req = downloadCacheIndexedDB().deleteDatabase(IDB_NAME);
     req.onsuccess = () => resolve();
     req.onerror = () => reject(req.error);
     req.onblocked = () => resolve();

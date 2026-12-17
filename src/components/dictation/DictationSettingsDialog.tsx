@@ -1,3 +1,4 @@
+import { isDesktopApp } from "../../lib/platform";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Dialog,
@@ -74,6 +75,11 @@ function suggestedFilename(url: string): string {
 }
 
 function triggerBrowserDownload(url: string, filename: string) {
+  if (isDesktopApp()) {
+    // The desktop app opens other sites in the browser, which downloads it.
+    window.open(url, "_blank", "noopener");
+    return;
+  }
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;

@@ -1,3 +1,6 @@
+import { forgetDeletedPage } from "../lib/storage/forgetDeletedPage";
+import LocalFilesSection from "./LocalFilesSection";
+import { isDesktopApp } from "../lib/platform";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
@@ -369,6 +372,7 @@ export default function AllPagesView() {
       }
     }
     removeDocument(address);
+    forgetDeletedPage(address);
     await trashLocalEvent(address).catch(() => {});
     loadTrashedEvents()
       .then((items) => setTrashCount(items.length))
@@ -628,6 +632,8 @@ export default function AllPagesView() {
           New page
         </Button>
       </Box>
+
+      {isDesktopApp() && <LocalFilesSection />}
 
       {/* ── Search & Workspace-scoped Tags ────────────────── */}
       <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type * as YType from "yjs";
-import type { IndexeddbPersistence as IndexeddbPersistenceType } from "y-indexeddb";
+import { isDesktopApp } from "../lib/storage/desktop";
 import type { Awareness } from "y-protocols/awareness";
 import type { NostrYjsProvider as NostrYjsProviderType } from "./NostrYjsProvider";
 import type { Collaboration as CollaborationType } from "@tiptap/extension-collaboration";
@@ -90,7 +90,7 @@ export function useCollabSession(
     setFailed(false);
 
     let ydoc: YType.Doc | null = null;
-    let idb: IndexeddbPersistenceType | null = null;
+    let idb: { whenSynced: Promise<unknown>; destroy: () => unknown } | null = null;
     let provider: NostrYjsProviderType | null = null;
     let readyTimer: ReturnType<typeof setTimeout> | null = null;
     const teardown = () => {
@@ -117,13 +117,15 @@ export function useCollabSession(
     (async () => {
       const [
         YjsModule,
-        { IndexeddbPersistence },
+        LocalPersistence,
         { NostrYjsProvider },
         { Collaboration },
         { CollaborationCaret },
       ] = await Promise.all([
         import("yjs"),
-        import("y-indexeddb"),
+        isDesktopApp()
+          ? import("./DesktopPersistence").then((m) => m.DesktopPersistence)
+          : import("y-indexeddb").then((m) => m.IndexeddbPersistence),
         import("./NostrYjsProvider"),
         import("@tiptap/extension-collaboration"),
         import("@tiptap/extension-collaboration-caret"),
@@ -131,7 +133,7 @@ export function useCollabSession(
       if (cancelled) return;
 
       ydoc = new YjsModule.Doc();
-      idb = new IndexeddbPersistence(docAddress, ydoc);
+      idb = new LocalPersistence(docAddress, ydoc);
 
       // Local hydration first (this device's in-progress session), then connect.
       await idb.whenSynced;

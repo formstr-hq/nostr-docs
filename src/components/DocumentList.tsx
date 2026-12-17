@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Box, Typography, ListItemButton, Chip, alpha } from "@mui/material";
+import { Box, Button, Typography, ListItemButton, Chip, alpha } from "@mui/material";
 import { useDocumentContext } from "../contexts/DocumentContext.tsx";
 import { useSharedPages } from "../contexts/SharedDocsContext.tsx";
 import { usePublished } from "../contexts/PublishedContext.tsx";
@@ -8,6 +8,9 @@ import { loadTrashedEvents } from "../lib/localStore.ts";
 import { useDocMetadata } from "../contexts/DocMetadataContext.tsx";
 import { getDocumentTags, isDocSharedByMe } from "./AllPagesView.tsx";
 import type { DocumentHistory } from "../lib/docSearch";
+import FolderOpenIcon from "@mui/icons-material/FolderOpen";
+import { useLocalFiles } from "../contexts/LocalFilesContext";
+import { isDesktopApp } from "../lib/platform";
 import TrashDialog from "./TrashDialog.tsx";
 import UserMenu from "./UserMenu";
 import PagesLogo from "./PagesLogo";
@@ -27,6 +30,7 @@ export default function DocumentList({
   const { sharedDocuments, getKeys } = useSharedPages();
   const { publishedDocuments } = usePublished();
   const { docTags, docSharedAs, selectedTag, setSelectedTag } = useDocMetadata();
+  const { openFile } = useLocalFiles();
   const navigate = useNavigate();
   const location = useLocation();
   const isHome = location.pathname === "/";
@@ -165,6 +169,22 @@ export default function DocumentList({
       >
         <PagesLogo size={100} />
       </Box>
+
+      {isDesktopApp() && (
+        <Box sx={{ px: 1.5, pb: 1, flexShrink: 0 }}>
+          <Button
+            fullWidth
+            size="small"
+            variant="outlined"
+            color="secondary"
+            startIcon={<FolderOpenIcon />}
+            onClick={() => void openFile()}
+            sx={{ justifyContent: "flex-start" }}
+          >
+            Open file
+          </Button>
+        </Box>
+      )}
 
       <Box sx={{ px: 1.5, pb: 0.5, flexShrink: 0 }}>
         <Typography

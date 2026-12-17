@@ -7,7 +7,9 @@
  * (`AuthedApp`'s key), which tears down the editor. Without this stash a draft
  * typed while logged out vanished the moment you signed in. Backed by
  * `sessionStorage` so it also survives a reload within the tab, and is cleared
- * once the draft is saved or emptied.
+ * once the draft is saved or emptied. The desktop app keeps it in a file of its
+ * own instead (read once at start-up by `preloadDraft`), so it also survives
+ * closing the app.
  *
  * New drafts store the rich document envelope (ProseMirror JSON). Legacy drafts
  * stored `markdown`; those are still accepted and restored through the
@@ -18,6 +20,8 @@ import {
   normalizePageLayout,
   type PageLayout,
 } from "./docLayout";
+import { isDesktopApp } from "./storage/desktop";
+import { readDocCopy, removeDocCopy, writeDocCopy } from "./storage/docs";
 
 export type DraftContentFormat = "prosemirror-json" | "markdown";
 
@@ -33,7 +37,22 @@ export interface StoredDraft {
   layout: PageLayout;
 }
 
+/** Desktop: the draft as JSON text, held in memory so reads stay synchronous. */
+let desktopDraft: string | null = null;
+
+/** Desktop: reads the draft kept on disk. Runs before the app renders; a no-op on the website. */
+export async function preloadDraft(): Promise<void> {
+  if (!isDesktopApp()) return;
+  const stored = await readDocCopy<StoredDraft>(KEY);
+  desktopDraft = stored ? JSON.stringify(stored) : null;
+}
+
 export function saveDraft(draft: StoredDraft): void {
+  if (isDesktopApp()) {
+    desktopDraft = JSON.stringify(draft);
+    writeDocCopy(KEY, draft);
+    return;
+  }
   try {
     sessionStorage.setItem(KEY, JSON.stringify(draft));
   } catch {
@@ -44,7 +63,7 @@ export function saveDraft(draft: StoredDraft): void {
 
 export function loadDraft(): StoredDraft | null {
   try {
-    const raw = sessionStorage.getItem(KEY);
+    const raw = isDesktopApp() ? desktopDraft : sessionStorage.getItem(KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as
       | (Partial<StoredDraft> & { markdown?: string })
@@ -82,6 +101,11 @@ export function loadDraft(): StoredDraft | null {
 }
 
 export function clearDraft(): void {
+  if (isDesktopApp()) {
+    if (desktopDraft != null) removeDocCopy(KEY);
+    desktopDraft = null;
+    return;
+  }
   try {
     sessionStorage.removeItem(KEY);
   } catch {

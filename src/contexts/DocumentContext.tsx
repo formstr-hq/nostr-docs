@@ -91,6 +91,12 @@ interface DocumentContextValue {
       doc?: JSONContent;
       package?: string;
       packageRef?: EncryptedBlobRef;
+      /** Write a new version of this page of yours instead of a new page. */
+      address?: string;
+      /** Fail when no relay takes the page (it is still kept on this device). */
+      requireBroadcast?: boolean;
+      /** The stored version, before it is sent to the relays. */
+      onStored?: (event: Event) => void;
     },
   ) => Promise<string>;
 
@@ -468,6 +474,9 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
    * (offline-first) and broadcast best-effort. When `publish` is false the event
    * is left unsigned (never accepted by any relay) — a device-only page.
    */
+  const documentsRef = useRef(documents);
+  documentsRef.current = documents;
+
   const addImportedDocument = useCallback(
     async (
       markdown: string,
@@ -476,6 +485,9 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
         doc?: JSONContent;
         package?: string;
         packageRef?: EncryptedBlobRef;
+        address?: string;
+        requireBroadcast?: boolean;
+        onStored?: (event: Event) => void;
       },
     ): Promise<string> => {
       const publish = options?.publish ?? true;
@@ -483,7 +495,7 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!signer) throw new Error("Not signed in");
 
       const pubkey = await signer.getPublicKey();
-      const dTag = makeTag(6);
+      const dTag = options?.address?.split(":").slice(2).join(":") || makeTag(6);
       const address = `${KIND_RICH_DOCUMENT}:${pubkey}:${dTag}`;
 
       // Markdown/DOCX are import adapters: parse them into the canonical rich
@@ -504,7 +516,9 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
       });
       const canonicalContent = prepared.content;
       const encryptedContent = await encryptContent(canonicalContent);
-      const createdAt = Math.floor(Date.now() / 1000);
+      // Relays drop a version that isn't newer than the one they have.
+      const previousAt = documentsRef.current.get(address)?.versions.at(-1)?.event.created_at ?? 0;
+      const createdAt = Math.max(Math.floor(Date.now() / 1000), previousAt + 1);
 
       let stored: Event;
       if (publish) {
@@ -539,6 +553,8 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
         lastEventCreatedAt: stored.created_at,
       });
 
+      options?.onStored?.(stored);
+
       if (!publish) {
         setLocalOnlyAddresses((prev) => {
           if (prev.has(address)) return prev;
@@ -554,6 +570,7 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
         await markBroadcast(address);
       } catch (err) {
         console.warn("Imported page kept locally (broadcast failed):", err);
+        if (options?.requireBroadcast) throw new Error("No relay could be reached. It's uploaded the next time you save.");
       }
 
       return address;

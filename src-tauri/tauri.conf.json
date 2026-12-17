@@ -1,6 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Formstr Pages",
+  "mainBinaryName": "formstr-pages",
   "version": "0.1.0",
   "identifier": "com.formstr.pages",
   "build": {
@@ -10,28 +11,86 @@
     "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Formstr Pages",
-        "width": 800,
-        "height": 600,
-        "resizable": true,
-        "fullscreen": false
-      }
-    ],
+    "windows": [],
+    "withGlobalTauri": false,
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self' ipc: http://ipc.localhost",
+        "script-src": "'self' 'wasm-unsafe-eval' blob:",
+        "style-src": "'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "img-src": "'self' data: blob: https:",
+        "font-src": "'self' data: blob: https:",
+        "connect-src": "'self' ipc: http://ipc.localhost https: wss: ws: blob: data:",
+        "worker-src": "'self' blob:",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "media-src": "'self' data: blob: https:",
+        "frame-src": "'self' blob: https:"
+      }
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "Formstr",
+    "category": "Productivity",
+    "shortDescription": "Private, encrypted documents on Nostr",
+    "longDescription": "Formstr Pages keeps documents encrypted on your own Nostr relays and Blossom servers, and edits Word, Markdown and text files in place. The desktop app keeps everything it stores on this computer as files in its data folder.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "docx"
+        ],
+        "name": "Word document",
+        "description": "Word document",
+        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "md",
+          "markdown"
+        ],
+        "name": "Markdown document",
+        "description": "Markdown document",
+        "mimeType": "text/markdown",
+        "role": "Editor"
+      }
+    ],
+    "linux": {
+      "deb": {
+        "depends": []
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "10.15"
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "formstr-pages"
+        ]
+      }
+    }
   }
 }

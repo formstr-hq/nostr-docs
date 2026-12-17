@@ -15,6 +15,12 @@ import {
   IndexedDBStorage,
   defaultPrunePolicy,
 } from "@formstr/local-relay";
+import {
+  answerRelayFlush,
+  BridgeStorage,
+  RELAY_DESKTOP_DEBOUNCE_MS,
+  RELAY_WORKER_DESKTOP_NAME,
+} from "../lib/storage/relayStorage";
 
 export const NOSTR_DOCS_DB_NAMESPACE = "nostr-docs";
 
@@ -50,13 +56,19 @@ for (const kind of [
 prunePolicy.defaultTtlSeconds = 30 * DAY;
 prunePolicy.maxEvents = 200_000;
 
+// The desktop app keeps the cache in its own files (SQLite), never in the web view's IndexedDB.
+const desktop = (self as unknown as { name?: string }).name === RELAY_WORKER_DESKTOP_NAME;
+
 const service = new RelayService({
   channel: base,
-  storage: new IndexedDBStorage(NOSTR_DOCS_DB_NAMESPACE),
+  storage: desktop ? new BridgeStorage() : new IndexedDBStorage(NOSTR_DOCS_DB_NAMESPACE),
   // The policy MUST be nested under `persistence` — RelayService forwards only
   // `opts.persistence` to the Persistence that owns the periodic prune.
-  persistence: { prunePolicy },
+  persistence: desktop ? { prunePolicy, debounceMs: RELAY_DESKTOP_DEBOUNCE_MS } : { prunePolicy },
 });
+
+// Desktop: when the window closes, the page asks for everything still held back; stopping the relay writes it.
+if (desktop) answerRelayFlush(() => service.stop());
 
 // Hydrate from IndexedDB, then begin write-through + pruning. Interests
 // declared during boot can EOSE on an empty store and miss the hydrated cache,
