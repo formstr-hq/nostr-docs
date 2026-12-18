@@ -46,8 +46,8 @@ How the page reaches the files:
 ## Files and links
 
 - **Files on this computer** (`.docx`, `.md`, `.txt`) are edited in place. Open file (Ctrl+O), a double-click once
-  the app is installed, Open with, or a drop on the window opens the file itself; the home screen lists it under "On
-  this computer". Ctrl+S writes the file; Save as (Ctrl+Shift+S) continues in a new file, and also turns a new draft
+  the app is installed, Open with, or a drop on the window opens the file itself; it then shows as a card among
+  the pages, marked "On this computer". Ctrl+S writes the file; Save as (Ctrl+Shift+S) continues in a new file, and also turns a new draft
   into one. Unsaved edits go to a recovery copy right after you stop typing, so closing the app loses nothing. A
   file changed by another app is noticed (on returning to the window, and before saving) and never overwritten
   without asking. Removing a file from the list leaves it on disk.
