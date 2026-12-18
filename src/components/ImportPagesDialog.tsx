@@ -47,7 +47,7 @@ export default function ImportPagesDialog({
   const { user } = useUser();
   const { addImportedDocument } = useDocumentContext();
   const { setDocLayout } = useDocMetadata();
-  const { servers: blossomServers } = useBlossomServers();
+  const { servers: chosenServers, requireUploadServers } = useBlossomServers();
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -113,11 +113,10 @@ export default function ImportPagesDialog({
         let doc = entry.doc;
         let packageRef;
         if (entry.kind === "docx" && publishToRelays) {
-          if (blossomServers.length === 0) {
-            throw new Error(
-              "Add a Blossom server before importing DOCX files so the original package and images can be stored privately.",
-            );
-          }
+          // DOCX packages and images are stored privately on Blossom; ask
+          // for a server first if none is chosen yet.
+          const blossomServers =
+            chosenServers.length > 0 ? chosenServers : await requireUploadServers();
           if (entry.package) {
             packageRef = await uploadEncryptedBytes(
               blossomServers,

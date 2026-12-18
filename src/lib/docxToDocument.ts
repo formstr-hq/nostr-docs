@@ -22,6 +22,7 @@ import type { OoxmlDocument } from "./ooxml/body";
 import { fetchEncryptedBytes } from "./encryptedBlob";
 import { dataUrlToBytes } from "./base64";
 import { PAGE_FOOTER, PAGE_HEADER, type BandVariant } from "./headerFooterDoc";
+import { blossomFetch } from "../blossom/request";
 
 export interface DocxImportResult {
   doc: JSONContent;
@@ -196,7 +197,7 @@ async function loadBandImage(attrs: Record<string, unknown>) {
         decryptionNonce: String(attrs.decryptionNonce),
       } as Parameters<typeof fetchEncryptedBytes>[0]);
     } else {
-      const response = await fetch(src);
+      const response = await blossomFetch(src);
       if (!response.ok) return null;
       data = new Uint8Array(await response.arrayBuffer());
     }

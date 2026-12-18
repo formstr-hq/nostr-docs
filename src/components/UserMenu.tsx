@@ -398,8 +398,8 @@ export default function UserMenu({
             <CloudUploadIcon fontSize="small" />
           </ListItemIcon>
           <ListItemText
-            primary="Blossom Servers"
-            secondary="File upload servers"
+            primary="Storage server"
+            secondary="Where big pages and files go"
             primaryTypographyProps={{ noWrap: true, sx: { fontSize: "0.82rem" } }}
             secondaryTypographyProps={{ noWrap: true, variant: "caption", sx: { fontSize: "0.68rem" } }}
             sx={{ minWidth: 0, my: 0 }}
