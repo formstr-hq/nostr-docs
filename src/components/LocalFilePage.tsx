@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Box, Button, CircularProgress, Link, Tooltip, Typography } from "@mui/material";
 import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
 import { useNavigate, useOutletContext, useParams } from "react-router-dom";
@@ -21,8 +21,7 @@ import {
   type LocalSnapshot,
 } from "../lib/localFiles";
 import { revealFile } from "../lib/platform";
-import { cloudSyncStatus, onCloudSyncStatus } from "../lib/storage/cloudSync";
-import CloudUploadToggle from "./CloudUploadToggle";
+import FileSyncButton from "./FileSyncButton";
 import ConfirmModal from "./common/ConfirmModal";
 import { DocumentEditorController, REOPEN_SHARE_KEY, type LocalFileSession } from "./editor/DocEditorController";
 
@@ -42,7 +41,6 @@ export default function LocalFilePage() {
   const { files, uploadFile } = useLocalFiles();
   const { user, loginModal } = useUser();
   const entry = files.find((file) => file.id === id);
-  const status = useSyncExternalStore(onCloudSyncStatus, () => cloudSyncStatus(id));
 
   const [state, setState] = useState<State>({ step: "loading" });
   const [recovered, setRecovered] = useState(false);
@@ -111,6 +109,7 @@ export default function LocalFilePage() {
               if (!overwrite) return false;
             }
             content.stat = await writeLocalFile(current, content, snapshot);
+            updateLocalFile(id, { savedAt: Date.now() });
             dropRecovery(id);
             setRecovered(false);
             setChangedOutside(false);
@@ -194,15 +193,6 @@ export default function LocalFilePage() {
     );
   }
 
-  const statusText =
-    status?.state === "uploading"
-      ? "Uploading…"
-      : status?.state === "uploaded"
-        ? `Uploaded ${new Date(status.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-        : status?.state === "failed"
-          ? status.error
-          : null;
-
   return (
     <Box sx={{ height: "100%", display: "flex", flexDirection: "column", overflow: "hidden" }}>
       <Box
@@ -233,29 +223,10 @@ export default function LocalFilePage() {
           </Link>
         </Tooltip>
         <Box sx={{ flex: 1 }} />
-        {entry.upload && statusText && (
-          <Typography
-            variant="caption"
-            noWrap
-            title={statusText}
-            data-testid="upload-status"
-            sx={{ color: status?.state === "failed" ? "error.main" : "text.secondary", fontWeight: 600 }}
-          >
-            {statusText}
-          </Typography>
-        )}
-        {entry.upload && status?.state === "failed" && (
-          <Button size="small" color="secondary" onClick={() => savedRef.current && upload(savedRef.current)}>
-            Try again
-          </Button>
-        )}
-        {entry.cloud && user && (
-          <Button size="small" color="secondary" onClick={() => navigate(pageRoute(entry.cloud!.address))}>
-            Open page
-          </Button>
-        )}
-        <CloudUploadToggle
-          checked={!!entry.upload}
+        <FileSyncButton
+          entry={entry}
+          onRetry={() => savedRef.current && upload(savedRef.current)}
+          onOpenPage={entry.cloud && user ? () => navigate(pageRoute(entry.cloud!.address)) : undefined}
           onChange={(on) => {
             updateLocalFile(id, { upload: on || undefined });
             if (!on) return;

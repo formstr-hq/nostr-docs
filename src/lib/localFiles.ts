@@ -19,6 +19,8 @@ export interface LocalFileEntry {
   name: string;
   format: LocalFormat;
   openedAt: number;
+  /** Last saved from this app. */
+  savedAt?: number;
   /** Also kept as a page in the user's account: uploaded after it opens and after every save. */
   upload?: boolean;
   cloud?: {

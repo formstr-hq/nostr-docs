@@ -58,9 +58,13 @@ How the page reaches the files:
   - Markdown files: blocks that weren't edited keep their original text, with the file's line ends, BOM and front
     matter (`src/lib/markdownMerge.ts`, tests: `npm run test:local-files`). A file with something the visual editor
     can't keep (pictures, HTML, task lists) opens as Markdown source. Text files are always edited as plain text.
-- **Also upload to my servers** (per file, and remembered for files opened next): the file is also kept as a page in
-  your account, uploaded after it opens and after every save, encrypted like any page. If that page was edited
-  elsewhere since, it isn't replaced and the file says so.
+- Opened files sit in the same grid as pages (All pages and Device), as cards marked **On this computer** with
+  their format. A card's menu shows the file in its folder, turns the account copy on or off, or removes it from the
+  list (the file stays where it is).
+- **Keep a copy in my account** (per file, off by default; the sync button in the file's top bar, or the card's
+  menu): the file is also kept as a page in your account, uploaded after it opens and after every save, encrypted
+  like any page. The button says where it stands (only on this computer, syncing, synced, failed with Try again).
+  If that page was edited elsewhere since, it isn't replaced and the file says so.
 - **Pages** (in your account) also keep a real Word copy in `Documents/Formstr Pages`, written after each save and
   when opened. Renaming the page renames the file; deleting the page deletes it. Double-clicking a copy opens its
   page. A copy edited in Word is never overwritten: the page offers to load those changes or ignore them.

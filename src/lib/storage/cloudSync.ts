@@ -1,7 +1,4 @@
-// Desktop: files that are also kept as a page in the user's account. What the screens show about the upload, and the
-// "also upload" choice offered when opening files.
-
-import { kvGet, kvSet } from "./kv";
+// Desktop: files that are also kept as a page in the user's account: what the screens show about the upload.
 
 export type CloudSyncStatus =
   | { state: "uploading" }
@@ -24,15 +21,4 @@ export function setCloudSyncStatus(id: string, status: CloudSyncStatus): void {
 export function onCloudSyncStatus(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
-}
-
-const OPEN_UPLOAD_KEY = "formstr:open-upload";
-
-/** The "also upload to my servers" choice offered when opening a file, remembered on this device. */
-export function openUploadChoice(): boolean {
-  return kvGet(OPEN_UPLOAD_KEY) === "1";
-}
-
-export function setOpenUploadChoice(on: boolean): void {
-  kvSet(OPEN_UPLOAD_KEY, on ? "1" : "0");
 }

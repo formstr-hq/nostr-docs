@@ -17,7 +17,7 @@ import {
 } from "../lib/localFiles";
 import { replaceEmbeddedImagesWithBlossom } from "../lib/ooxml/blobRefs";
 import { initDesktopApp, isDesktopApp, onOpenedDocument, pickDocumentFile } from "../lib/platform";
-import { openUploadChoice, setCloudSyncStatus } from "../lib/storage/cloudSync";
+import { setCloudSyncStatus } from "../lib/storage/cloudSync";
 import { pageOfFolderPath } from "../lib/storage/pagesFolder";
 import { useBlossomServers } from "./BlossomContext";
 import { useDocMetadata } from "./DocMetadataContext";
@@ -65,7 +65,7 @@ export function LocalFilesProvider({
         return;
       }
       try {
-        const entry = rememberLocalFile(path, openUploadChoice() || undefined);
+        const entry = rememberLocalFile(path);
         navigate(`/file/${entry.id}`);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));

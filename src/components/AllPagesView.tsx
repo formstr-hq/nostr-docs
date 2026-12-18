@@ -1,5 +1,8 @@
 import { forgetDeletedPage } from "../lib/storage/forgetDeletedPage";
-import LocalFilesSection from "./LocalFilesSection";
+import LocalFileCard, { fileTime } from "./LocalFileCard";
+import FolderOpenIcon from "@mui/icons-material/FolderOpen";
+import { useLocalFiles } from "../contexts/LocalFilesContext";
+import type { LocalFileEntry } from "../lib/localFiles";
 import { isDesktopApp } from "../lib/platform";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -503,6 +506,43 @@ export default function AllPagesView() {
     });
   }, [workspaceItems, selectedTag, docTags, query, searchHits, sortBy, docTitles]);
 
+  // Desktop: documents on this computer sit in the same grid, on All pages and Device.
+  const { files: localFileList, openFile } = useLocalFiles();
+  const shownFiles = useMemo(() => {
+    if (!isDesktopApp() || selectedTag) return [];
+    if (activeCategory !== "all" && activeCategory !== "device") return [];
+    const q = query.trim().toLowerCase();
+    return localFileList.filter((file) => !q || file.path.toLowerCase().includes(q));
+  }, [localFileList, activeCategory, selectedTag, query]);
+
+  type GridItem = { kind: "page"; item: DocItem } | { kind: "file"; entry: LocalFileEntry };
+  const gridItems = useMemo((): GridItem[] => {
+    const pages: GridItem[] = filteredItems.map((item) => ({ kind: "page", item }));
+    if (shownFiles.length === 0) return pages;
+    const files = [...shownFiles].sort((a, b) =>
+      sortBy === "title"
+        ? a.name.localeCompare(b.name)
+        : sortBy === "date_created"
+          ? b.openedAt - a.openedAt
+          : fileTime(b) - fileTime(a),
+    );
+    if (sortBy === "title") return [...files.map((entry): GridItem => ({ kind: "file", entry })), ...pages];
+    // Merged by time with the pages.
+    const pageTime = (item: DocItem) =>
+      (sortBy === "date_created" ? item.history.versions.at(0) : item.history.versions.at(-1))?.event.created_at ?? 0;
+    const fileSeconds = (entry: LocalFileEntry) =>
+      sortBy === "date_created" ? Math.floor(entry.openedAt / 1000) : fileTime(entry);
+    const merged: GridItem[] = [];
+    let f = 0;
+    for (const page of pages) {
+      const item = (page as { item: DocItem }).item;
+      while (f < files.length && fileSeconds(files[f]) >= pageTime(item)) merged.push({ kind: "file", entry: files[f++] });
+      merged.push(page);
+    }
+    while (f < files.length) merged.push({ kind: "file", entry: files[f++] });
+    return merged;
+  }, [filteredItems, shownFiles, sortBy]);
+
   const totalCount = filteredItems.length;
 
   const headerTitle =
@@ -608,10 +648,37 @@ export default function AllPagesView() {
               fontSize: "0.84rem",
             }}
           >
-            <span>{totalCount} {totalCount === 1 ? "page" : "pages"}</span>
+            <span>
+              {[
+                (totalCount > 0 || shownFiles.length === 0) && `${totalCount} ${totalCount === 1 ? "page" : "pages"}`,
+                shownFiles.length > 0 &&
+                  `${shownFiles.length} ${shownFiles.length === 1 ? "file" : "files"} on this computer`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
           </Box>
         </Box>
 
+        <Box sx={{ display: "flex", gap: 1, flexDirection: { xs: "column", sm: "row" } }}>
+        {isDesktopApp() && (
+          <Button
+            variant="outlined"
+            color="secondary"
+            startIcon={<FolderOpenIcon />}
+            onClick={() => void openFile()}
+            sx={{
+              fontWeight: 700,
+              borderRadius: 1,
+              px: 2.25,
+              py: { xs: 1, sm: 0.85 },
+              fontSize: "0.85rem",
+              width: { xs: "100%", sm: "auto" },
+            }}
+          >
+            Open file
+          </Button>
+        )}
         <Button
           variant="contained"
           color="secondary"
@@ -631,9 +698,8 @@ export default function AllPagesView() {
         >
           New page
         </Button>
+        </Box>
       </Box>
-
-      {isDesktopApp() && <LocalFilesSection />}
 
       {/* ── Search & Workspace-scoped Tags ────────────────── */}
       <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
@@ -906,7 +972,9 @@ export default function AllPagesView() {
           pb: 4,
         }}
       >
-        {filteredItems.map(({ address, history, origin }) => {
+        {gridItems.map((gridItem) => {
+          if (gridItem.kind === "file") return <LocalFileCard key={gridItem.entry.id} entry={gridItem.entry} />;
+          const { address, history, origin } = gridItem.item;
           const latest = history.versions.at(-1);
           if (!latest) return null;
 
