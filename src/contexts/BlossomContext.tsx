@@ -201,9 +201,23 @@ export function BlossomProvider({ children }: { children: ReactNode }) {
     [listedServers],
   );
 
+  // Reading a blob whose own URL fails falls back to these, by hash: only
+  // servers this user chose or listed. Asking the offered servers too would add
+  // load to servers the user never picked and tell them what the user reads.
+  const readServers = useMemo(
+    () =>
+      sanitizeServers([
+        ...BUILD_SERVERS,
+        ...profileList,
+        ...readLegacyList(),
+        ...(selectedServer ? [selectedServer] : []),
+      ]),
+    [profileList, selectedServer],
+  );
+
   useEffect(() => {
-    setKnownServers(allServers);
-  }, [allServers]);
+    setKnownServers(readServers);
+  }, [readServers]);
 
   const uploadServers = useMemo<string[]>(() => {
     if (buildOverride) return BUILD_SERVERS;

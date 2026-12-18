@@ -61,6 +61,13 @@ test("T3: a body that can't be downloaded is never saved over", async ({ page })
   const before = await latestContent(author);
 
   await setBlossom({ getStatus: 503 });
+  // The fallback must only ask servers this user chose, never the offered
+  // ones they didn't pick.
+  const unchosen: string[] = [];
+  await page.route(/nostr\.download|blossom\.formstr\.app/, (route) => {
+    unchosen.push(route.request().url());
+    return route.abort();
+  });
   await page.reload();
   await unlockAfterReload(page);
 
@@ -77,6 +84,7 @@ test("T3: a body that can't be downloaded is never saved over", async ({ page })
   await page.keyboard.press("Control+s");
   await page.waitForTimeout(2000);
   expect((await latestContent(author))?.id).toBe(before?.id);
+  expect(unchosen).toEqual([]);
 
   // Once the server is back, Retry loads the page.
   await setBlossom({ getStatus: 0 });
@@ -164,4 +172,65 @@ test("T2: typing during a save's upload stays unsaved and is kept", async ({ pag
     timeout: 30_000,
   });
   expect(latest).toBeTruthy();
+});
+
+/** ~1.6 MB of varied text (repeating text would defeat content-defined cuts). */
+function variedBody(): string {
+  const words =
+    "the page editor relay blossom chunk segment server upload profile nostr event signer manifest content draft".split(
+      " ",
+    );
+  let seed = 7;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+  const out: string[] = [];
+  let size = 0;
+  while (size < 1_650_000) {
+    const word = words[next() % words.length];
+    out.push(word);
+    size += word.length + 1;
+  }
+  return out.join(" ");
+}
+
+test("an edit near the start uploads one or two parts, and other devices download only those", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const marker = `CDC-MARKER-${Date.now()}`;
+  await loginAsGuest(page);
+  await editorSurface(page).click();
+  await page.keyboard.insertText(`${marker} ${variedBody()}`);
+  await save(page);
+  const first = await fetch(`${LOCAL_BLOSSOM}/stats`).then((r) => r.json());
+  expect(first.count).toBeGreaterThanOrEqual(2);
+
+  // Device B opens the page (and so holds every part).
+  const state = await page.context().storageState({ indexedDB: true });
+  const contextB = await browser.newContext({ storageState: state });
+  const pageB = await contextB.newPage();
+  await pageB.goto(page.url());
+  await unlockAfterReload(pageB);
+  await expect(pageB.getByText(marker, { exact: false }).last()).toBeVisible({ timeout: 60_000 });
+
+  // Device A edits near the very start and saves.
+  await openVisualEditor(page);
+  await editorSurface(page).click();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.type("EARLY-EDIT ");
+  const since = Date.now();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible({ timeout: 60_000 });
+  const second = await fetch(`${LOCAL_BLOSSOM}/stats`).then((r) => r.json());
+  const uploaded = second.count - first.count;
+  expect(uploaded).toBeGreaterThanOrEqual(1);
+  expect(uploaded).toBeLessThanOrEqual(2);
+
+  // B shows the edit after downloading only the new parts.
+  await expect(pageB.getByText("EARLY-EDIT", { exact: false }).last()).toBeVisible({
+    timeout: 60_000,
+  });
+  const gets = (await blossomLog()).filter((r) => r.method === "GET" && r.at >= since);
+  expect(gets.length).toBeLessThanOrEqual(uploaded);
+  await contextB.close();
 });

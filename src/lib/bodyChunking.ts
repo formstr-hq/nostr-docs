@@ -27,7 +27,28 @@ export const INLINE_ENVELOPE_LIMIT = 72_000;
 export const SINGLE_BLOB_MAX = 1024 * 1024;
 const CHUNK_MIN = 256 * 1024;
 const CHUNK_MAX = SINGLE_BLOB_MAX;
-const CHUNK_MASK = 0x3ffff; // a content-defined boundary ~256 KiB past CHUNK_MIN
+// A cut when the hash's top 18 bits are zero: one chance in 2^18 per byte,
+// so a cut comes about 256 KiB after CHUNK_MIN.
+const CHUNK_MASK = 0xffffc000;
+
+/**
+ * Gear table for the rolling hash: one fixed random 32-bit value per byte
+ * value (xorshift32 from a fixed seed). It must never change, or every
+ * page's cut points move and all parts are uploaded again once.
+ */
+const GEAR = (() => {
+  const table = new Uint32Array(256);
+  let x = 0x9e3779b9;
+  for (let i = 0; i < 256; i += 1) {
+    x ^= x << 13;
+    x >>>= 0;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    x >>>= 0;
+    table[i] = x;
+  }
+  return table;
+})();
 
 /**
  * Bodies this tab already holds, keyed by the stored (manifest) content. A page
@@ -56,6 +77,43 @@ export function parseWithKnownBody(raw: string): ParsedDocumentContent {
   return doc ? { ...parsed, doc } : parsed;
 }
 
+/**
+ * Decrypted parts this tab has downloaded or uploaded, by their blob. A remote
+ * update that changed one part then downloads only that part, not the page.
+ */
+const knownParts = new Map<string, Uint8Array>();
+let knownPartsBytes = 0;
+const KNOWN_PARTS_MAX_BYTES = 48 * 1024 * 1024;
+
+function partKey(chunk: BodyChunkRef): string {
+  return chunk.x ?? chunk.src;
+}
+
+function knownPart(chunk: BodyChunkRef): Uint8Array | undefined {
+  const key = partKey(chunk);
+  const bytes = knownParts.get(key);
+  if (bytes) {
+    knownParts.delete(key);
+    knownParts.set(key, bytes);
+  }
+  return bytes;
+}
+
+function rememberPart(chunk: BodyChunkRef, bytes: Uint8Array): void {
+  const key = partKey(chunk);
+  if (!key || bytes.byteLength > KNOWN_PARTS_MAX_BYTES) return;
+  const old = knownParts.get(key);
+  if (old) knownPartsBytes -= old.byteLength;
+  knownParts.delete(key);
+  knownParts.set(key, bytes);
+  knownPartsBytes += bytes.byteLength;
+  while (knownPartsBytes > KNOWN_PARTS_MAX_BYTES) {
+    const [oldest, value] = knownParts.entries().next().value as [string, Uint8Array];
+    knownParts.delete(oldest);
+    knownPartsBytes -= value.byteLength;
+  }
+}
+
 export interface PreparedRichDocument {
   content: string;
   bodyManifest?: BodyManifest;
@@ -72,9 +130,11 @@ function titleAndPreview(doc: JSONContent): { title: string; preview: string } {
 }
 
 /**
- * Content-defined chunking. Fixed-size chunks shift every boundary after an
- * edit; a rolling hash keeps unchanged chunks stable so edits only replace the
- * chunks that actually changed.
+ * Content-defined chunking with a gear rolling hash (as in FastCDC). Each step
+ * shifts the hash left by one bit, so a byte stops affecting it 32 bytes
+ * later: a cut point depends only on the 32 bytes before it. After an edit,
+ * cut points line up again right behind it, so the parts after it keep their
+ * hashes and are reused instead of uploaded again.
  */
 export function chunkBytes(bytes: Uint8Array): Uint8Array[] {
   if (bytes.byteLength <= SINGLE_BLOB_MAX) return [bytes];
@@ -83,10 +143,9 @@ export function chunkBytes(bytes: Uint8Array): Uint8Array[] {
   let hash = 0;
 
   for (let index = 0; index < bytes.length; index += 1) {
-    hash = (((hash << 1) + hash + bytes[index]) >>> 0) >>> 0;
+    hash = ((hash << 1) + GEAR[bytes[index]]) >>> 0;
     const size = index - start + 1;
-    const boundary =
-      size >= CHUNK_MIN && (hash & CHUNK_MASK) === 0;
+    const boundary = size >= CHUNK_MIN && (hash & CHUNK_MASK) === 0;
     const atEnd = index === bytes.length - 1;
     if (boundary || size >= CHUNK_MAX || atEnd) {
       chunks.push(bytes.slice(start, index + 1));
@@ -187,6 +246,7 @@ export async function prepareRichDocumentForStorage(
   );
   toUpload.forEach(({ index, chunk, plainHash }, i) => {
     refs[index] = { ...uploaded[i], plainHash, plainSize: chunk.byteLength };
+    rememberPart(refs[index]!, chunk);
   });
 
   const { title, preview } = titleAndPreview(doc);
@@ -215,7 +275,13 @@ export async function resolveRichDocument(
   if (parsed.kind !== "rich" || !parsed.bodyManifest || parsed.doc) return parsed;
 
   const parts = await Promise.all(
-    parsed.bodyManifest.chunks.map((chunk) => fetchEncryptedBytes(chunk)),
+    parsed.bodyManifest.chunks.map(async (chunk) => {
+      const cached = knownPart(chunk);
+      if (cached) return cached;
+      const bytes = await fetchEncryptedBytes(chunk);
+      rememberPart(chunk, bytes);
+      return bytes;
+    }),
   );
   const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
   const body = new Uint8Array(total);

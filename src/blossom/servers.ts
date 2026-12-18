@@ -2,7 +2,7 @@
  * Blossom servers Pages offers, and the list of servers known to hold blobs.
  *
  * Uploads go to the one server the user chose (see BlossomContext). Reads try a
- * blob's own URL first, then every server in `knownServers`, by hash.
+ * blob's own URL first, then the user's own servers (`knownServers`), by hash.
  */
 
 export const COMMUNITY_SERVER = "https://nostr.download";
@@ -79,13 +79,17 @@ export function mergeServers(
   ]);
 }
 
-let known: string[] = sanitizeServers([...BUILD_SERVERS, COMMUNITY_SERVER, PREMIUM_SERVER]);
+let known: string[] = sanitizeServers([...BUILD_SERVERS]);
 
-/** Every server a blob may be on, for reading by hash. Kept in step by BlossomContext. */
+/**
+ * The servers to ask for a blob by hash when its own URL fails: only the ones
+ * the user chose or listed (kept in step by BlossomContext), never servers
+ * they didn't pick.
+ */
 export function knownServers(): string[] {
   return known;
 }
 
 export function setKnownServers(list: readonly string[]): void {
-  known = sanitizeServers([...list, ...BUILD_SERVERS, COMMUNITY_SERVER, PREMIUM_SERVER]);
+  known = sanitizeServers([...list, ...BUILD_SERVERS]);
 }
