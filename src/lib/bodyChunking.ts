@@ -270,21 +270,27 @@ export async function prepareRichDocumentForStorage(
 /** Resolve a chunked body into the canonical rich document. */
 export async function resolveRichDocument(
   raw: string,
+  onProgress?: (done: number, total: number) => void,
 ): Promise<ParsedDocumentContent> {
   const parsed = parseWithKnownBody(raw);
   if (parsed.kind !== "rich" || !parsed.bodyManifest || parsed.doc) return parsed;
 
+  const total = parsed.bodyManifest.chunks.length;
+  let done = 0;
+  onProgress?.(0, total);
   const parts = await Promise.all(
     parsed.bodyManifest.chunks.map(async (chunk) => {
-      const cached = knownPart(chunk);
-      if (cached) return cached;
-      const bytes = await fetchEncryptedBytes(chunk);
-      rememberPart(chunk, bytes);
+      let bytes = knownPart(chunk);
+      if (!bytes) {
+        bytes = await fetchEncryptedBytes(chunk);
+        rememberPart(chunk, bytes);
+      }
+      onProgress?.(++done, total);
       return bytes;
     }),
   );
-  const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
-  const body = new Uint8Array(total);
+  const size = parts.reduce((sum, part) => sum + part.byteLength, 0);
+  const body = new Uint8Array(size);
   let offset = 0;
   for (const part of parts) {
     body.set(part, offset);

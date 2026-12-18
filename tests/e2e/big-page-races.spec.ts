@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Browser, type Page } from "@playwright/test";
 import {
   LOCAL_BLOSSOM,
   editorSurface,
@@ -76,7 +76,12 @@ test("T3: a body that can't be downloaded is never saved over", async ({ page })
   await expect(alert).toBeVisible({ timeout: 30_000 });
 
   // The empty editor can't be edited or saved over the page.
-  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(alert).toContainText("storage server didn't send it");
+  await expect(alert).not.toContainText("503");
+  const saveButton = page.getByRole("button", { name: "Save", exact: true });
+  await expect(saveButton).toBeDisabled();
+  await saveButton.hover({ force: true });
+  await expect(page.getByRole("tooltip")).toContainText("couldn't be loaded");
   // Even in the visual editor, the empty placeholder can't be typed into.
   await page.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Visual editor" }).click();
@@ -93,13 +98,12 @@ test("T3: a body that can't be downloaded is never saved over", async ({ page })
   await expect(alert).toBeHidden();
 });
 
-test("T1: a remote update arriving while typing doesn't wipe the typing", async ({
-  page,
-  browser,
-}) => {
-  test.setTimeout(180_000);
-  const marker = `T1-MARKER-${Date.now()}`;
-  await createBigPage(page, marker);
+/**
+ * Device B saves an edit while A's download of it is slow, and A types during
+ * that download. Returns B's context (to close) and the page's author.
+ */
+async function remoteSaveWhileTyping(page: Page, browser: Browser, marker: string) {
+  const author = await createBigPage(page, marker);
   const docUrl = page.url();
 
   // Device B: the same account in a second browser.
@@ -121,6 +125,7 @@ test("T1: a remote update arriving while typing doesn't wipe the typing", async 
   await pageB.keyboard.type(" B-EDIT");
   await pageB.getByRole("button", { name: "Save", exact: true }).click();
   await expect(pageB.getByText("Saved", { exact: true })).toBeVisible({ timeout: 30_000 });
+  const bVersion = await latestContent(author);
 
   // A types while it downloads B's version.
   await expect
@@ -131,12 +136,85 @@ test("T1: a remote update arriving while typing doesn't wipe the typing", async 
   await editorSurface(page).click();
   await page.keyboard.press("Control+Home");
   await page.keyboard.type("A-TYPED ");
+  return { contextB, author, bVersion };
+}
 
-  // Long after the download finished, A's typing is still there and unsaved.
-  await page.waitForTimeout(8000);
+const remoteNotice = (page: Page) =>
+  page.getByRole("alert").filter({ hasText: "saved on another device" });
+
+test("T1: a remote update arriving while typing doesn't wipe the typing, and the user chooses", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const { contextB } = await remoteSaveWhileTyping(page, browser, `T1-MARKER-${Date.now()}`);
+
+  // Long after the download finished, A's typing is still there and unsaved,
+  // and A is told another device saved.
+  await expect(remoteNotice(page)).toBeVisible({ timeout: 30_000 });
   await expect(editorSurface(page).getByText("A-TYPED", { exact: false })).toBeVisible();
   await expect(page.getByText("Unsaved changes", { exact: false })).toBeVisible();
+
+  // Choosing the other device's version shows it, and nothing is left unsaved.
+  await setBlossom({ getDelayMs: 0 });
+  await remoteNotice(page).getByRole("button", { name: "Discard mine, load theirs" }).click();
+  await expect(editorSurface(page).getByText("B-EDIT", { exact: false })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(editorSurface(page).getByText("A-TYPED", { exact: false })).toHaveCount(0);
+  await expect(page.getByText("Unsaved changes", { exact: false })).toBeHidden();
+  await expect(remoteNotice(page)).toBeHidden();
   await contextB.close();
+});
+
+test("T1b: autosave doesn't replace the other device's save until the user keeps theirs", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  const { contextB, author, bVersion } = await remoteSaveWhileTyping(
+    page,
+    browser,
+    `T1B-MARKER-${Date.now()}`,
+  );
+  await expect(remoteNotice(page)).toBeVisible({ timeout: 30_000 });
+
+  // Past the 30 s autosave delay, B's version is still the latest.
+  await page.waitForTimeout(36_000);
+  expect((await latestContent(author))?.id).toBe(bVersion?.id);
+
+  // Keeping this device's version and saving replaces it, on purpose.
+  await setBlossom({ getDelayMs: 0 });
+  await remoteNotice(page).getByRole("button", { name: "Keep mine" }).click();
+  await expect(remoteNotice(page)).toBeHidden();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Unsaved changes", { exact: false })).toBeHidden({
+    timeout: 30_000,
+  });
+  await expect
+    .poll(async () => (await latestContent(author))?.id, { timeout: 30_000 })
+    .not.toBe(bVersion?.id);
+  await contextB.close();
+});
+
+test("a big page shows that it is loading, and why Save waits", async ({ page }) => {
+  test.setTimeout(120_000);
+  const marker = `LOADING-MARKER-${Date.now()}`;
+  await createBigPage(page, marker);
+
+  await setBlossom({ getDelayMs: 4000 });
+  await page.reload();
+  await unlockAfterReload(page);
+  const loading = page.getByRole("status").filter({ hasText: "Loading this page" });
+  await expect(loading).toBeVisible({ timeout: 30_000 });
+  const saveButton = page.getByRole("button", { name: "Save", exact: true });
+  await expect(saveButton).toBeDisabled();
+  await saveButton.hover({ force: true });
+  await expect(page.getByRole("tooltip")).toHaveText("Wait for the page to finish loading");
+
+  await expect(page.getByText(marker, { exact: false }).last()).toBeVisible({ timeout: 30_000 });
+  await expect(loading).toBeHidden();
+  await expect(saveButton).toBeEnabled();
 });
 
 test("T2: typing during a save's upload stays unsaved and is kept", async ({ page }) => {

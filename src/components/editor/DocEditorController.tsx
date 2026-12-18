@@ -159,6 +159,7 @@ import {
   serializeRichDocument,
   type BodyManifest,
   type OoxmlSource,
+  type ParsedDocumentContent,
 } from "../../lib/documentFormat";
 import {
   prepareRichDocumentForStorage,
@@ -871,6 +872,14 @@ export function DocumentEditorController({
   })();
   const bodyBlockedRef = useRef(bodyBlocked);
   bodyBlockedRef.current = bodyBlocked;
+  // Parts downloaded so far while a big page loads, for the loading notice.
+  const [bodyLoadProgress, setBodyLoadProgress] = useState<{ done: number; total: number } | null>(null);
+  // Another device saved this page while this one had unsaved typing. Holds
+  // that version's content until the user loads it or keeps their own;
+  // autosave waits meanwhile so it doesn't silently replace their changes.
+  const [remoteChange, setRemoteChange] = useState<string | null>(null);
+  const remoteChangeRef = useRef<string | null>(null);
+  remoteChangeRef.current = remoteChange;
   // Which document's body has been loaded into this editor. Later versions of
   // the same document arrive through the resync effect, which checks for
   // unsaved typing; the first load must not run again for them.
@@ -1487,9 +1496,12 @@ Date: ${date} · Mood: ____
     let cancelled = false;
     setHydratingBody(true);
     setBodyLoadError(null);
+    setBodyLoadProgress(null);
     (async () => {
       try {
-        const resolved = await resolveRichDocument(initialRawContent);
+        const resolved = await resolveRichDocument(initialRawContent, (done, total) => {
+          if (!cancelled) setBodyLoadProgress({ done, total });
+        });
         if (cancelled) return;
         if (resolved.kind !== "rich" || !resolved.doc) {
           throw new Error("The stored page has no content");
@@ -1511,7 +1523,9 @@ Date: ${date} · Mood: ____
         console.error("Could not load page body:", err);
         if (!cancelled) {
           setBodyLoadError(
-            err instanceof Error && err.message ? err.message : "Download failed",
+            typeof navigator !== "undefined" && navigator.onLine === false
+              ? "You're offline. It will load by itself once you're back online."
+              : "The storage server didn't send it. It may be busy or down for a moment.",
           );
         }
       } finally {
@@ -1522,6 +1536,23 @@ Date: ${date} · Mood: ____
       cancelled = true;
     };
   }, [editor, initialBodyManifestKey, initialRawContent, bodyLoadAttempt]);
+
+  // After a failed load, try again by itself when the connection comes back
+  // or the user returns to this tab; the Retry button covers the rest.
+  useEffect(() => {
+    if (!bodyLoadError) return;
+    const retry = () => {
+      if (document.visibilityState === "hidden") return;
+      setBodyLoadError(null);
+      setBodyLoadAttempt((attempt) => attempt + 1);
+    };
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => {
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [bodyLoadError]);
 
   /* ── Header/footer: shown from the document, editable in place ─── */
   // Values for title / author fields in headers and footers.
@@ -2130,6 +2161,7 @@ Date: ${date} · Mood: ____
       if (isViewOnlyRef.current) return;   // never save read-only views
       if (!mdRef.current.trim()) return;   // don't save blank content
       if (selectedDocIdRef.current !== armedDocId) return; // doc switched — abort
+      if (remoteChangeRef.current) return; // the user hasn't chosen which version to keep
       if (isCollabDocRef.current) {
         // A partitioned/stale collab client shouldn't snapshot a regressed view
         // over the others' work: only save when recently sync-stepped (kept fresh
@@ -2144,7 +2176,61 @@ Date: ${date} · Mood: ____
     }, AUTO_SAVE_DELAY_MS);
 
     return () => clearTimeout(timer);
-  }, [md, layout]);
+  }, [md, layout, remoteChange]);
+
+  /** Show another device's version of this page, replacing the editor's content. */
+  // Set in an effect (not during render) because it writes the editor's refs.
+  const applyRemoteContentRef = useRef<(parsed: ParsedDocumentContent, content: string) => void>(
+    () => {},
+  );
+  useEffect(() => {
+    applyRemoteContentRef.current = (parsed: ParsedDocumentContent, content: string) => {
+      if (!editor) return;
+      const { from, to } = editor.state.selection;
+      if (parsed.kind === "rich") {
+        if (!parsed.doc) return;
+        editor.commands.setContent(
+          layout.canvasType === "page" ? wrapInPages(parsed.doc) : parsed.doc,
+          { emitUpdate: false },
+        );
+        lastSavedDocRef.current = JSON.stringify(parsed.doc);
+        bodyManifestRef.current = parsed.bodyManifest;
+        blossomKeyRef.current = parsed.blossomKey;
+      } else {
+        editor.commands.setContent(parsed.markdown, { emitUpdate: false });
+        lastSavedDocRef.current = "";
+      }
+      const markdown = getEditorMarkdown(editor);
+      mdRef.current = markdown;
+      setMd(markdown);
+      lastSavedMdRef.current = markdown;
+      lastSavedContentRef.current = content;
+      // Restore cursor, clamped to new doc length in case content shrank
+      const docSize = editor.state.doc.content.size;
+      editor.commands.setTextSelection({
+        from: Math.min(from, docSize),
+        to: Math.min(to, docSize),
+      });
+      setWordCount(editor.storage.characterCount.words());
+      setCharCount(editor.storage.characterCount.characters());
+      setRemoteChange(null);
+    };
+  });
+
+  const loadRemoteChange = async () => {
+    const content = remoteChange;
+    if (!content) return;
+    try {
+      applyRemoteContentRef.current(await resolveRichDocument(content), content);
+    } catch (err) {
+      console.error("Could not load the other version:", err);
+      setToast({
+        open: true,
+        message: "Couldn't load the other device's version. Try again in a moment.",
+        severity: "error",
+      });
+    }
+  };
 
   /* ── Resync when active version changes (relay updates) ── */
   useEffect(() => {
@@ -2157,48 +2243,28 @@ Date: ${date} · Mood: ____
     // Markdown snapshot.
     if (isCollabDocRef.current) return;
     if (!activeVersion) return;
-    // Never clobber unsaved changes the user is currently editing
-    if (mdRef.current !== lastSavedMdRef.current) return;
     const content = activeVersion.decryptedContent ?? "";
     // This tab's own save coming back: the editor already shows it, and
     // re-applying a big page would freeze the editor for nothing.
     if (content === lastSavedContentRef.current) return;
+    // Never clobber unsaved changes: tell the user instead, so they choose.
+    if (mdRef.current !== lastSavedMdRef.current) {
+      setRemoteChange(content);
+      return;
+    }
     let cancelled = false;
     (async () => {
       try {
         const parsed = await resolveRichDocument(content);
         if (cancelled || !editor) return;
         // The download can take seconds. Typing (or a save) during it wins:
-        // applying the remote version now would wipe it. The next save
-        // publishes this device's version, as it does for small pages.
-        if (savingRef.current || mdRef.current !== lastSavedMdRef.current) return;
-        const { from, to } = editor.state.selection;
-        if (parsed.kind === "rich") {
-          if (!parsed.doc) return;
-          editor.commands.setContent(
-            layout.canvasType === "page" ? wrapInPages(parsed.doc) : parsed.doc,
-            { emitUpdate: false },
-          );
-          lastSavedDocRef.current = JSON.stringify(parsed.doc);
-          bodyManifestRef.current = parsed.bodyManifest;
-          blossomKeyRef.current = parsed.blossomKey;
-        } else {
-          editor.commands.setContent(parsed.markdown, { emitUpdate: false });
-          lastSavedDocRef.current = "";
+        // applying the remote version now would wipe it, so the user is
+        // asked instead.
+        if (savingRef.current || mdRef.current !== lastSavedMdRef.current) {
+          if (content !== lastSavedContentRef.current) setRemoteChange(content);
+          return;
         }
-        const markdown = getEditorMarkdown(editor);
-        mdRef.current = markdown;
-        setMd(markdown);
-        lastSavedMdRef.current = markdown;
-        lastSavedContentRef.current = content;
-        // Restore cursor, clamped to new doc length in case content shrank
-        const docSize = editor.state.doc.content.size;
-        editor.commands.setTextSelection({
-          from: Math.min(from, docSize),
-          to: Math.min(to, docSize),
-        });
-        setWordCount(editor.storage.characterCount.words());
-        setCharCount(editor.storage.characterCount.characters());
+        applyRemoteContentRef.current(parsed, content);
       } catch (err) {
         console.error("Could not resync page body:", err);
       }
@@ -2614,6 +2680,8 @@ Date: ${date} · Mood: ____
       }
       setLastSavedAt(new Date());
       setWasAutoSaved(silent);
+      // A manual save is the user choosing to keep their version.
+      setRemoteChange((pending) => (!silent || pending === contentToSave ? null : pending));
       if (!silent) {
         setToast({ open: true, message: "Saved", severity: "success" });
       }
@@ -2950,6 +3018,11 @@ Date: ${date} · Mood: ____
             }}
             onSave={() => handleSave(false)}
             saveDisabled={bodyBlocked}
+            saveDisabledReason={
+              bodyLoadError
+                ? "Saving is paused because this page's content couldn't be loaded"
+                : "Wait for the page to finish loading"
+            }
             handleDelete={handleDelete}
             onShare={handleShareClick}
             editor={formattingEditor}
@@ -3024,6 +3097,40 @@ Date: ${date} · Mood: ____
             onCancelProofread={cancelProofread}
           />
         )}
+        {hydratingBody && (
+          <Alert
+            severity="info"
+            role="status"
+            icon={<CircularProgress size={18} />}
+            sx={{ borderRadius: 0 }}
+          >
+            Loading this page
+            {bodyLoadProgress && bodyLoadProgress.total > 1
+              ? ` (part ${Math.min(bodyLoadProgress.done + 1, bodyLoadProgress.total)} of ${bodyLoadProgress.total})`
+              : ""}
+            … You can edit it once it has loaded.
+          </Alert>
+        )}
+        {remoteChange && !isViewOnly && (
+          <Alert
+            severity="warning"
+            role="alert"
+            sx={{ borderRadius: 0 }}
+            action={
+              <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+                <Button color="inherit" size="small" onClick={() => setRemoteChange(null)}>
+                  Keep mine
+                </Button>
+                <Button color="inherit" size="small" onClick={loadRemoteChange}>
+                  Discard mine, load theirs
+                </Button>
+              </Box>
+            }
+          >
+            This page was saved on another device while you were editing. Your
+            changes are still here, but saving them will replace that version.
+          </Alert>
+        )}
         {bodyLoadError && (
           <Alert
             severity="error"
@@ -3043,8 +3150,8 @@ Date: ${date} · Mood: ____
             }
           >
             This page's content couldn't be loaded
-            {bodyLoadHost ? ` from ${bodyLoadHost}` : ""}. Editing and saving
-            are paused so the page isn't overwritten. ({bodyLoadError})
+            {bodyLoadHost ? ` from ${bodyLoadHost}` : ""}. {bodyLoadError} Editing
+            and saving are paused until it loads, so the page isn't overwritten.
           </Alert>
         )}
         {isViewOnly && commentsEnabled && (

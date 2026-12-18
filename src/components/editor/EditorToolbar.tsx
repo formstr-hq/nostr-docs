@@ -149,6 +149,8 @@ type Props = {
   saving: boolean;
   /** Saving is blocked (the page body hasn't loaded). */
   saveDisabled?: boolean;
+  /** Shown on the Save button while it is disabled. */
+  saveDisabledReason?: string;
   onSetMode: (mode: EditorMode) => void;
   onSave: () => void;
   handleDelete: () => void;
@@ -205,6 +207,7 @@ export function EditorToolbar({
   mode,
   saving,
   saveDisabled = false,
+  saveDisabledReason,
   onSetMode,
   onSave,
   handleDelete,
@@ -661,7 +664,9 @@ export function EditorToolbar({
 
           {/* Save Action (if logged in / has edit key) */}
           {!isViewOnly && (user || hasEditKey ? (
-            <Tooltip title={hasEditKey ? "Saving with shared key" : isLocalOnly ? "Saving to device only" : ""}>
+            <Tooltip title={saveDisabled && saveDisabledReason ? saveDisabledReason : hasEditKey ? "Saving with shared key" : isLocalOnly ? "Saving to device only" : ""}>
+              {/* A disabled button gets no hover events: the span carries the tooltip. */}
+              <span>
               <Button
                 variant="contained"
                 color="secondary"
@@ -681,6 +686,7 @@ export function EditorToolbar({
               >
                 {saving ? "Saving…" : "Save"}
               </Button>
+              </span>
             </Tooltip>
           ) : (
             <Button
