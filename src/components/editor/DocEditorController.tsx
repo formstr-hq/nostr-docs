@@ -112,7 +112,6 @@ import {
   saveLocalDocState,
   markBroadcast,
   removeLocalEvent,
-  trashLocalEvent,
   setLocalOnlyFlag,
   clearVisitedFlag,
 } from "../../lib/localStore";
@@ -157,10 +156,11 @@ import {
 import {
   parseDocumentContent,
   serializeRichDocument,
-  type BodyManifest,
   type OoxmlSource,
   type ParsedDocumentContent,
 } from "../../lib/documentFormat";
+import { confirmPublished, queueReplacedBlobs } from "../../lib/pageBlobs";
+import { BlobDownloadError } from "../../lib/encryptedBlob";
 import {
   prepareRichDocumentForStorage,
   parseWithKnownBody,
@@ -363,6 +363,7 @@ export function DocumentEditorController({
     selectedDocumentId,
     setSelectedDocumentId,
     removeDocument,
+    deleteDocument,
     addDocument,
     addImportedDocument,
     localOnlyAddresses,
@@ -840,12 +841,10 @@ export function DocumentEditorController({
         }
       : undefined,
   );
-  const bodyManifestRef = useRef<BodyManifest | undefined>(
-    initialParsed.kind === "rich" ? initialParsed.bodyManifest : undefined,
-  );
-  const blossomKeyRef = useRef<string | undefined>(
-    initialParsed.kind === "rich" ? initialParsed.blossomKey : undefined,
-  );
+  // The newest version of each page this tab signed, by page address. The
+  // version list fills in asynchronously, so a save right after another one
+  // would otherwise not see its own previous version yet.
+  const ownSignedRef = useRef(new Map<string, { content: string; createdAt: number }>());
   const lastSavedDocRef = useRef<string>(
     initialParsed.kind === "rich" && initialParsed.doc
       ? JSON.stringify(initialParsed.doc)
@@ -1463,10 +1462,6 @@ Date: ${date} · Mood: ____
             ...(parsed.packageRef ? { packageRef: parsed.packageRef } : {}),
           }
         : undefined;
-    bodyManifestRef.current =
-      parsed.kind === "rich" ? parsed.bodyManifest : undefined;
-    blossomKeyRef.current =
-      parsed.kind === "rich" ? parsed.blossomKey : undefined;
   }, [activeVersion?.event.id]);
 
   /* ── Hydrate a chunked body from Blossom ───────────────── */
@@ -1516,8 +1511,6 @@ Date: ${date} · Mood: ____
         lastSavedMdRef.current = markdown;
         lastSavedContentRef.current = initialRawContent;
         lastSavedDocRef.current = JSON.stringify(resolved.doc);
-        bodyManifestRef.current = resolved.bodyManifest;
-        blossomKeyRef.current = resolved.blossomKey;
         hydratedDocRef.current = docKey;
       } catch (err) {
         console.error("Could not load page body:", err);
@@ -1525,7 +1518,9 @@ Date: ${date} · Mood: ____
           setBodyLoadError(
             typeof navigator !== "undefined" && navigator.onLine === false
               ? "You're offline. It will load by itself once you're back online."
-              : "The storage server didn't send it. It may be busy or down for a moment.",
+              : err instanceof BlobDownloadError && err.missing
+                ? "The storage server no longer has part of it."
+                : "The storage server didn't send it. It may be busy or down for a moment.",
           );
         }
       } finally {
@@ -2194,8 +2189,6 @@ Date: ${date} · Mood: ____
           { emitUpdate: false },
         );
         lastSavedDocRef.current = JSON.stringify(parsed.doc);
-        bodyManifestRef.current = parsed.bodyManifest;
-        blossomKeyRef.current = parsed.blossomKey;
       } else {
         editor.commands.setContent(parsed.markdown, { emitUpdate: false });
         lastSavedDocRef.current = "";
@@ -2341,6 +2334,8 @@ Date: ${date} · Mood: ____
     content: string,
     localOnly = false,
     kind: number = documentKind,
+    /** The stored version this one replaces; its unused blobs are released. */
+    replaces?: string,
   ) => {
     const dTag = address.split(":")?.[2];
     // v2: the content event's `a` tag is the capability-derived room (not the
@@ -2400,6 +2395,11 @@ Date: ${date} · Mood: ____
       });
     }
 
+    ownSignedRef.current.set(address, { content, createdAt: stored.created_at });
+    // Blobs only the replaced version used are deleted once a relay has this
+    // one (queued now, so an offline save finishes the cleanup later).
+    if (!localOnly) queueReplacedBlobs(address, replaces, content, stored.created_at);
+
     // 1. Update React state (in-memory, for immediate UI). v2 group versions are
     //    keyed by the root address so every author lands under one document.
     addDocument(
@@ -2430,6 +2430,7 @@ Date: ${date} · Mood: ____
       try {
         await publishEvent(stored, relays);
         await markBroadcast(address);
+        confirmPublished(address, stored.created_at);
         markLocalOnly(address, false);
       } catch (err) {
         console.warn("Relay broadcast failed (saved locally):", err);
@@ -2473,8 +2474,21 @@ Date: ${date} · Mood: ____
     return dTag;
   };
 
-  const saveExistingDocument = async (address: string, content: string) => {
-    await saveSnapshotWithAddress(address, content, isLocalOnly, documentKind);
+  const saveExistingDocument = async (address: string, content: string, replaces?: string) => {
+    await saveSnapshotWithAddress(address, content, isLocalOnly, documentKind, replaces);
+  };
+
+  /** This author's newest stored version of a page, as stored content. */
+  const ownPreviousContent = (address: string): string | undefined => {
+    const me = editKey ? getPublicKey(hexToBytes(editKey)) : user?.pubkey;
+    if (!me) return undefined;
+    const listed = documents
+      .get(address)
+      ?.versions.filter((version) => version.event.pubkey === me && version.decryptedContent)
+      .at(-1);
+    const signed = ownSignedRef.current.get(address);
+    if (signed && (!listed || signed.createdAt >= listed.event.created_at)) return signed.content;
+    return listed?.decryptedContent;
   };
 
   /**
@@ -2622,10 +2636,15 @@ Date: ${date} · Mood: ____
     const prevSavedMd = lastSavedMdRef.current;
     const prevSavedContent = lastSavedContentRef.current;
     const prevSavedDoc = lastSavedDocRef.current;
-    const prevSavedManifest = bodyManifestRef.current;
-    const prevBlossomKey = blossomKeyRef.current;
     const prevSavedLayout = lastSavedLayoutRef.current;
     let contentToSave = lastSavedContentRef.current;
+    // The version this save replaces on the relays: this author's own newest
+    // one. Its unchanged parts are reused, and the rest are deleted once the
+    // new version is published. A new page or an upgraded legacy page
+    // replaces nothing.
+    const replaces =
+      isDraft || upgradeAddress ? undefined : ownPreviousContent(selectedDocumentId!);
+    const replacedParsed = replaces ? parseDocumentContent(replaces) : undefined;
 
     try {
       if (writesRich && docToSave) {
@@ -2634,12 +2653,10 @@ Date: ${date} · Mood: ____
           servers: blossomServers,
           requireServers: requireUploadServers,
           localOnly: isLocalOnly || (isDraft && draftLocalOnly),
-          previous: bodyManifestRef.current,
-          blossomKey: blossomKeyRef.current,
+          previous: replacedParsed?.kind === "rich" ? replacedParsed.bodyManifest : undefined,
+          blossomKey: replacedParsed?.kind === "rich" ? replacedParsed.blossomKey : undefined,
         });
         contentToSave = prepared.content;
-        bodyManifestRef.current = prepared.bodyManifest;
-        blossomKeyRef.current = prepared.blossomKey;
         lastSavedDocRef.current = JSON.stringify(docToSave);
       } else if (!writesRich) {
         contentToSave = mdToSave;
@@ -2675,7 +2692,7 @@ Date: ${date} · Mood: ____
           saveLayout,
         );
       } else {
-        if (docChanged) await saveExistingDocument(selectedDocumentId!, contentToSave);
+        if (docChanged) await saveExistingDocument(selectedDocumentId!, contentToSave, replaces);
         if (layoutChanged) await setDocLayout(selectedDocumentId!, saveLayout);
       }
       setLastSavedAt(new Date());
@@ -2704,8 +2721,6 @@ Date: ${date} · Mood: ____
       lastSavedMdRef.current = prevSavedMd; // restore so unsaved indicator reappears
       lastSavedContentRef.current = prevSavedContent;
       lastSavedDocRef.current = prevSavedDoc;
-      bodyManifestRef.current = prevSavedManifest;
-      blossomKeyRef.current = prevBlossomKey;
       lastSavedLayoutRef.current = prevSavedLayout;
       console.error("Save failed:", err);
       setToast({
@@ -2733,13 +2748,7 @@ Date: ${date} · Mood: ____
     const address = selectedDocumentId!;
 
     if (skipPrompt) {
-      await deleteEvent({
-        address,
-        relays,
-        reason: "User requested deletion",
-        eventIds: history?.versions.map((v) => v.event.id) ?? [],
-      });
-      removeDocument(address);
+      await deleteDocument(address, { localOnly: false });
       removeLocalEvent(address).catch(() => { });
       navigate("/");
       return;
@@ -3326,21 +3335,12 @@ Date: ${date} · Mood: ____
           pendingDeleteAddressRef.current = null;
           pendingDeleteLocalOnlyRef.current = false;
           setConfirmOpen(false);
-          if (!wasLocalOnly) {
-            try {
-              await deleteEvent({
-                address,
-                relays,
-                reason: "User requested deletion",
-                eventIds: documents.get(address)?.versions.map((v) => v.event.id) ?? [],
-              });
-            } catch (err) {
-              console.error("Failed to publish deletion event:", err);
-              setToast({ open: true, message: "Failed to delete from relays", severity: "error" });
-            }
+          try {
+            await deleteDocument(address, { localOnly: wasLocalOnly });
+          } catch (err) {
+            console.error("Failed to publish deletion event:", err);
+            setToast({ open: true, message: "Failed to delete from relays", severity: "error" });
           }
-          removeDocument(address);
-          await trashLocalEvent(address).catch(() => { });
           navigate("/");
         }}
         onCancel={() => {

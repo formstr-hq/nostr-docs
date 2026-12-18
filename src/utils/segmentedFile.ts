@@ -19,6 +19,7 @@
  */
 import { getPublicKey, nip44 } from "nostr-tools";
 import { bytesToHex, hexToBytes } from "nostr-tools/utils";
+import { blossomFetch } from "../blossom/request";
 
 export const SEGMENT_SIZE = 64 * 1024;
 const TAG_BYTES = 16;
@@ -195,7 +196,7 @@ export async function readPlaintextRange(
   if (whole) {
     cipher = (await whole).subarray(cipherStart, cipherEnd + 1);
   } else {
-    const response = await fetch(src, { headers: { Range: `bytes=${cipherStart}-${cipherEnd}` } });
+    const response = await blossomFetch(src, { headers: { Range: `bytes=${cipherStart}-${cipherEnd}` } });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     if (response.status === 206) {
       cipher = new Uint8Array(await response.arrayBuffer());

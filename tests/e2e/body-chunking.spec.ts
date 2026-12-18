@@ -6,7 +6,9 @@ import {
   pubkeyFromDocUrl,
   queryLocalRelay,
   save,
+  saveEdit,
   unlockAfterReload,
+  uploadsSince,
 } from "./helpers";
 
 test("a page too big for a relay event but under 1 MB is one Blossom blob", async ({
@@ -71,11 +73,9 @@ test("a page over 1 MB is chunked, and an edit re-uploads only changed chunks", 
   await editorSurface(page).click();
   await page.keyboard.press("Control+End");
   await page.keyboard.type(" edited");
-  await save(page);
-  const after = await fetch(`${blossom}/stats`).then((response) =>
-    response.json(),
-  );
-  expect(after.count - before.count).toBeLessThan(before.count);
+  const editedAt = Date.now();
+  await saveEdit(page);
+  expect(await uploadsSince(editedAt)).toBeLessThan(before.count);
 
   await page.reload();
   await unlockAfterReload(page);
@@ -105,14 +105,12 @@ test("a promoted page stays chunked after shrinking below the threshold", async 
   await editorSurface(page).click();
   await page.keyboard.press("Control+A");
   await page.keyboard.type("Short now");
-  await save(page);
+  const shrunkAt = Date.now();
+  await saveEdit(page);
 
-  const after = await fetch(`${blossom}/stats`).then((response) =>
-    response.json(),
-  );
   // Still chunked: the short body was uploaded as a new chunk rather than
   // demoting the page back to an inline event.
-  expect(after.count).toBeGreaterThan(before.count);
+  expect(await uploadsSince(shrunkAt)).toBe(1);
 
   await page.reload();
   await unlockAfterReload(page);

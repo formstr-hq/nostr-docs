@@ -19,6 +19,7 @@ import {
   loadVisitedEvents,
   saveLocalDocState,
   markBroadcast,
+  trashLocalEvent,
   type LocalStoredEvent,
 } from "../lib/localStore";
 import {
@@ -42,6 +43,9 @@ import { prepareRichDocumentForStorage } from "../lib/bodyChunking";
 import { useBlossomServers } from "./BlossomContext";
 import { markdownToRichDocument } from "../lib/markdownToDocument";
 import { extractLegacyLayout, type PageLayout } from "../lib/docLayout";
+import { blossomFetch } from "../blossom/request";
+import { confirmPublished, releaseDeletedPage, resumeReleases } from "../lib/pageBlobs";
+import { deleteEvent } from "../nostr/deleteRequest";
 
 type DocumentVersion = {
   event: Event;
@@ -95,6 +99,13 @@ interface DocumentContextValue {
   ) => Promise<string>;
 
   removeDocument: (id: string) => void;
+  /**
+   * Delete a page: ask the relays to delete it, delete the Blossom blobs this
+   * account's versions of it stored, and move the local copy to the Trash.
+   * Rejects when the relays couldn't be reached (the local copy is trashed
+   * anyway, and the blobs are kept, since the relays still serve the page).
+   */
+  deleteDocument: (address: string, options: { localOnly: boolean }) => Promise<void>;
   addDeletionRequest: (delEvent: Event) => void;
   clearDeletionRecord: (address: string) => void;
 
@@ -413,7 +424,7 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
                 throw new Error("URL does not appear to be a valid Blossom URL (missing sha256 hash)");
               }
 
-              const res = await fetch(url);
+              const res = await blossomFetch(url);
               if (!res.ok) throw new Error(`Failed to fetch font: ${res.status}`);
 
               // 3. Enforce file size limit (5MB)
@@ -666,6 +677,14 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
       try {
         localEntries = await loadAllLocalEvents();
         if (isCancelled) return;
+        // Finish deleting page parts replaced in an earlier session: those
+        // whose replacing version has since reached a relay.
+        const byAddress = new Map(localEntries.map((entry) => [entry.address, entry]));
+        resumeReleases((address) => {
+          const entry = byAddress.get(address);
+          if (!entry || entry.pendingBroadcast) return undefined;
+          return entry.lastEventCreatedAt ?? entry.event?.created_at;
+        });
 
         for (const entry of localEntries) {
           localEntriesRef.current.set(entry.address, entry);
@@ -776,7 +795,10 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
             const event = cachedByAddress.get(entry.address) ?? entry.event;
             if (!event) continue;
             publishEvent(event, relays)
-              .then(() => markBroadcast(entry.address))
+              .then(async () => {
+                await markBroadcast(entry.address);
+                confirmPublished(entry.address, event.created_at);
+              })
               .catch(() => {});
           }
         }
@@ -909,6 +931,35 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
     [],
   );
 
+  const deleteDocument = async (address: string, { localOnly }: { localOnly: boolean }) => {
+    const versions = documents.get(address)?.versions ?? [];
+    let relayError: unknown;
+    if (!localOnly) {
+      try {
+        await deleteEvent({
+          address,
+          relays,
+          reason: "User requested deletion",
+          eventIds: versions.map((version) => version.event.id),
+        });
+        // Only this account's versions: a shared page's other versions
+        // belong to their authors.
+        const me = user?.pubkey;
+        releaseDeletedPage(
+          address,
+          versions
+            .filter((version) => version.event.pubkey === me)
+            .map((version) => version.decryptedContent),
+        );
+      } catch (err) {
+        relayError = err;
+      }
+    }
+    removeDocument(address);
+    await trashLocalEvent(address).catch(() => {});
+    if (relayError) throw relayError;
+  };
+
   return (
     <DocumentContext.Provider
       value={{
@@ -920,6 +971,7 @@ export const DocumentProvider: React.FC<{ children: React.ReactNode }> = ({
         addDocument,
         addImportedDocument,
         removeDocument,
+        deleteDocument,
         deletedEventIds,
         addDeletionRequest,
         clearDeletionRecord,

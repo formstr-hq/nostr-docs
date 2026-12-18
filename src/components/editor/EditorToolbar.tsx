@@ -77,6 +77,7 @@ import {
 } from "../../lib/docLayout";
 import { uploadBinaryToBlossom } from "../../blossom/client";
 import { registerFontFaceFromBlob } from "../../lib/fontRegister";
+import { blossomFetch } from "../../blossom/request";
 
 const DEFAULT_FONT_FAMILIES = [
   SYSTEM_FONT_FAMILY,
@@ -127,7 +128,7 @@ function makeUniqueFontFamily(baseName: string, existingFamilies: string[]) {
 async function resolveStoredFontBlob(entry: { blob: Blob; mimeType: string; blossomUrl?: string }) {
   if (entry.blossomUrl) {
     try {
-      const response = await fetch(entry.blossomUrl);
+      const response = await blossomFetch(entry.blossomUrl);
       if (response.ok) {
         const blob = await response.blob();
         if (blob.size > 0) {

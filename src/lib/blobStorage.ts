@@ -5,6 +5,7 @@
  */
 import { parseDocumentContent } from "./documentFormat";
 import { hostOf } from "../blossom/client";
+import { blossomFetch } from "../blossom/request";
 
 export interface StoredOnServer {
   server: string;
@@ -143,7 +144,7 @@ export async function checkServerHolds(entry: StoredOnServer, force = false): Pr
     entry.srcs.map((src) => {
       let pending = force ? undefined : reachable.get(src);
       if (!pending) {
-        pending = fetch(src, { method: "HEAD", cache: "no-store" })
+        pending = blossomFetch(src, { method: "HEAD", cache: "no-store" })
           .then((r) => r.ok)
           .catch(() => false);
         reachable.set(src, pending);

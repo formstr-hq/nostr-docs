@@ -7,6 +7,8 @@ import {
   queryLocalRelay,
   save,
   unlockAfterReload,
+  uploadsSince,
+  blossomRequests,
 } from "./helpers";
 
 /**
@@ -22,8 +24,7 @@ const blossom = (path: string, body?: unknown) =>
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }).then((response) => response.json());
 const setBlossom = (control: Control) => blossom("/control", control);
-const blossomLog = (): Promise<{ method: string; path: string; at: number }[]> =>
-  blossom("/log");
+const blossomLog = blossomRequests;
 
 // ~264 KB: over the relay limit, so the body is one Blossom blob.
 const BIG_BODY = "Large body paragraph. ".repeat(12000);
@@ -40,7 +41,8 @@ async function createBigPage(page: Page, marker: string) {
 }
 
 async function openVisualEditor(page: Page) {
-  await page.getByRole("button", { name: "More actions" }).click();
+  // A 1.6 MB page's preview can keep the page busy for a while after a save.
+  await page.getByRole("button", { name: "More actions" }).click({ timeout: 60_000 });
   await page.getByRole("menuitem", { name: "Visual editor" }).click();
   await expect(editorSurface(page)).toHaveAttribute("contenteditable", "true");
 }
@@ -299,8 +301,7 @@ test("an edit near the start uploads one or two parts, and other devices downloa
   const since = Date.now();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Saved", { exact: true })).toBeVisible({ timeout: 60_000 });
-  const second = await fetch(`${LOCAL_BLOSSOM}/stats`).then((r) => r.json());
-  const uploaded = second.count - first.count;
+  const uploaded = await uploadsSince(since);
   expect(uploaded).toBeGreaterThanOrEqual(1);
   expect(uploaded).toBeLessThanOrEqual(2);
 
