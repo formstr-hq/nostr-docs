@@ -1,0 +1,167 @@
+import { test, expect, type Page } from "@playwright/test";
+import {
+  LOCAL_BLOSSOM,
+  editorSurface,
+  loginAsGuest,
+  pubkeyFromDocUrl,
+  queryLocalRelay,
+  save,
+  unlockAfterReload,
+} from "./helpers";
+
+/**
+ * Races and failures around pages whose body lives on Blossom: a body that
+ * can't be downloaded, a remote update arriving while the user types, and
+ * typing while a save is uploading. Each one used to lose the user's work.
+ */
+
+type Control = { getDelayMs?: number; getStatus?: number; uploadDelayMs?: number };
+const blossom = (path: string, body?: unknown) =>
+  fetch(`${LOCAL_BLOSSOM}${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }).then((response) => response.json());
+const setBlossom = (control: Control) => blossom("/control", control);
+const blossomLog = (): Promise<{ method: string; path: string; at: number }[]> =>
+  blossom("/log");
+
+// ~264 KB: over the relay limit, so the body is one Blossom blob.
+const BIG_BODY = "Large body paragraph. ".repeat(12000);
+
+async function createBigPage(page: Page, marker: string) {
+  await loginAsGuest(page);
+  await editorSurface(page).click();
+  await page.keyboard.insertText(`${marker} ${BIG_BODY}`);
+  await save(page);
+  const author = pubkeyFromDocUrl(page.url());
+  const events = await queryLocalRelay({ kinds: [33458], authors: [author] });
+  expect(events.at(-1)?.content.length ?? Infinity).toBeLessThan(20_000);
+  return author;
+}
+
+async function openVisualEditor(page: Page) {
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Visual editor" }).click();
+  await expect(editorSurface(page)).toHaveAttribute("contenteditable", "true");
+}
+
+async function latestContent(author: string) {
+  const events = await queryLocalRelay({ kinds: [33458], authors: [author] });
+  return events.sort((a, b) => a.created_at - b.created_at).at(-1);
+}
+
+test.beforeEach(async () => {
+  await fetch(`${LOCAL_BLOSSOM}/clear`, { method: "POST" });
+});
+
+test("T3: a body that can't be downloaded is never saved over", async ({ page }) => {
+  test.setTimeout(120_000);
+  const marker = `T3-MARKER-${Date.now()}`;
+  const author = await createBigPage(page, marker);
+  const before = await latestContent(author);
+
+  await setBlossom({ getStatus: 503 });
+  await page.reload();
+  await unlockAfterReload(page);
+
+  // The page says it couldn't load, and offers to retry.
+  const alert = page.getByRole("alert").filter({ hasText: "couldn't be loaded" });
+  await expect(alert).toBeVisible({ timeout: 30_000 });
+
+  // The empty editor can't be edited or saved over the page.
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  // Even in the visual editor, the empty placeholder can't be typed into.
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Visual editor" }).click();
+  await expect(page.locator('.tiptap[contenteditable="true"]')).toHaveCount(0);
+  await page.keyboard.press("Control+s");
+  await page.waitForTimeout(2000);
+  expect((await latestContent(author))?.id).toBe(before?.id);
+
+  // Once the server is back, Retry loads the page.
+  await setBlossom({ getStatus: 0 });
+  await alert.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByText(marker, { exact: false }).last()).toBeVisible({ timeout: 30_000 });
+  await expect(alert).toBeHidden();
+});
+
+test("T1: a remote update arriving while typing doesn't wipe the typing", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const marker = `T1-MARKER-${Date.now()}`;
+  await createBigPage(page, marker);
+  const docUrl = page.url();
+
+  // Device B: the same account in a second browser.
+  const state = await page.context().storageState({ indexedDB: true });
+  const contextB = await browser.newContext({ storageState: state });
+  const pageB = await contextB.newPage();
+  await pageB.goto(docUrl);
+  await unlockAfterReload(pageB);
+  await expect(pageB.getByText(marker, { exact: false }).last()).toBeVisible({ timeout: 30_000 });
+
+  await openVisualEditor(page);
+  await openVisualEditor(pageB);
+
+  // B saves an edit; A's download of it is slow.
+  await setBlossom({ getDelayMs: 5000 });
+  const logStart = Date.now();
+  await editorSurface(pageB).click();
+  await pageB.keyboard.press("Control+End");
+  await pageB.keyboard.type(" B-EDIT");
+  await pageB.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(pageB.getByText("Saved", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+  // A types while it downloads B's version.
+  await expect
+    .poll(async () => (await blossomLog()).some((r) => r.method === "GET" && r.at > logStart), {
+      timeout: 30_000,
+    })
+    .toBe(true);
+  await editorSurface(page).click();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.type("A-TYPED ");
+
+  // Long after the download finished, A's typing is still there and unsaved.
+  await page.waitForTimeout(8000);
+  await expect(editorSurface(page).getByText("A-TYPED", { exact: false })).toBeVisible();
+  await expect(page.getByText("Unsaved changes", { exact: false })).toBeVisible();
+  await contextB.close();
+});
+
+test("T2: typing during a save's upload stays unsaved and is kept", async ({ page }) => {
+  test.setTimeout(180_000);
+  const marker = `T2-MARKER-${Date.now()}`;
+  const author = await createBigPage(page, marker);
+  await openVisualEditor(page);
+
+  await setBlossom({ uploadDelayMs: 4000 });
+  await editorSurface(page).click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(" FIRST");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Saving/ })).toBeVisible();
+  await editorSurface(page).click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(" DURING-UPLOAD");
+  await expect(page.getByRole("button", { name: /Saving/ })).toBeVisible();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+  // What was typed during the upload is still marked unsaved...
+  await expect(page.getByText("Unsaved changes", { exact: false })).toBeVisible();
+  // ...and the next save stores it.
+  await setBlossom({ uploadDelayMs: 0 });
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Unsaved changes", { exact: false })).toBeHidden({
+    timeout: 30_000,
+  });
+  const latest = await latestContent(author);
+  await page.reload();
+  await unlockAfterReload(page);
+  await expect(page.getByText("DURING-UPLOAD", { exact: false }).last()).toBeVisible({
+    timeout: 30_000,
+  });
+  expect(latest).toBeTruthy();
+});

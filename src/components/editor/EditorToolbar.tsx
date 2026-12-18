@@ -147,6 +147,8 @@ type EditorMode = "edit" | "preview" | "split";
 type Props = {
   mode: EditorMode;
   saving: boolean;
+  /** Saving is blocked (the page body hasn't loaded). */
+  saveDisabled?: boolean;
   onSetMode: (mode: EditorMode) => void;
   onSave: () => void;
   handleDelete: () => void;
@@ -202,6 +204,7 @@ type Props = {
 export function EditorToolbar({
   mode,
   saving,
+  saveDisabled = false,
   onSetMode,
   onSave,
   handleDelete,
@@ -664,6 +667,7 @@ export function EditorToolbar({
                 color="secondary"
                 size="small"
                 onClick={onSave}
+                disabled={saveDisabled}
                 startIcon={hasEditKey ? <VpnKeyIcon sx={{ fontSize: 14 }} /> : isLocalOnly ? <SmartphoneIcon sx={{ fontSize: 14 }} /> : undefined}
                 sx={{
                   fontWeight: 600,

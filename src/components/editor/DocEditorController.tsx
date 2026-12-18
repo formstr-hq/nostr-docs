@@ -547,6 +547,9 @@ export function DocumentEditorController({
     isViewOnly || !isDraft ? "preview" : "edit",
   );
   const [saving, setSaving] = useState(false);
+  // Set synchronously, so effects and a second save see a save in flight
+  // before React re-renders.
+  const savingRef = useRef(false);
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(
     activeVersion ? new Date(activeVersion.event.created_at * 1000) : null,
   );
@@ -852,6 +855,26 @@ export function DocumentEditorController({
       !!initialParsed.bodyManifest &&
       !initialParsed.doc,
   );
+  // The page body on Blossom couldn't be downloaded. The editor then holds an
+  // empty placeholder, so editing and saving stay blocked until it loads:
+  // saving would replace the real page with that placeholder.
+  const [bodyLoadError, setBodyLoadError] = useState<string | null>(null);
+  const [bodyLoadAttempt, setBodyLoadAttempt] = useState(0);
+  const bodyBlocked = hydratingBody || !!bodyLoadError;
+  const bodyLoadHost = (() => {
+    const src = initialParsed.kind === "rich" ? initialParsed.bodyManifest?.chunks[0]?.src : undefined;
+    try {
+      return src ? new URL(src).host : "";
+    } catch {
+      return "";
+    }
+  })();
+  const bodyBlockedRef = useRef(bodyBlocked);
+  bodyBlockedRef.current = bodyBlocked;
+  // Which document's body has been loaded into this editor. Later versions of
+  // the same document arrive through the resync effect, which checks for
+  // unsaved typing; the first load must not run again for them.
+  const hydratedDocRef = useRef<string | null>(null);
   // Always-current markdown projection — avoids stale closures in effects/save
   const mdRef = useRef<string>(initialMarkdown);
   const editorRef = useRef<Editor | null>(null);
@@ -1444,18 +1467,33 @@ Date: ${date} · Mood: ____
       : undefined;
   const initialBodyManifestKey = initialBodyManifest ? initialRawContent : "";
   useEffect(() => {
-    if (!editor || !initialBodyManifestKey) return;
+    if (!editor) return;
+    const docKey = selectedDocumentId ?? "";
+    if (!initialBodyManifestKey) {
+      // The body came with the content (inline, or already held by this
+      // tab): it is loaded.
+      if (initialRawContent) hydratedDocRef.current = docKey;
+      return;
+    }
     // This tab's own save: the editor already shows exactly this body.
     if (lastSavedContentRef.current === initialRawContent && lastSavedDocRef.current) {
+      hydratedDocRef.current = docKey;
       setHydratingBody(false);
       return;
     }
+    // Already loaded: a newer version is a remote update, which the resync
+    // effect applies only when there is no unsaved typing to lose.
+    if (hydratedDocRef.current === docKey) return;
     let cancelled = false;
     setHydratingBody(true);
+    setBodyLoadError(null);
     (async () => {
       try {
         const resolved = await resolveRichDocument(initialRawContent);
-        if (cancelled || resolved.kind !== "rich" || !resolved.doc) return;
+        if (cancelled) return;
+        if (resolved.kind !== "rich" || !resolved.doc) {
+          throw new Error("The stored page has no content");
+        }
         editor.commands.setContent(
           layout.canvasType === "page" ? wrapInPages(resolved.doc) : resolved.doc,
           { emitUpdate: false },
@@ -1468,8 +1506,14 @@ Date: ${date} · Mood: ____
         lastSavedDocRef.current = JSON.stringify(resolved.doc);
         bodyManifestRef.current = resolved.bodyManifest;
         blossomKeyRef.current = resolved.blossomKey;
+        hydratedDocRef.current = docKey;
       } catch (err) {
         console.error("Could not load page body:", err);
+        if (!cancelled) {
+          setBodyLoadError(
+            err instanceof Error && err.message ? err.message : "Download failed",
+          );
+        }
       } finally {
         if (!cancelled) setHydratingBody(false);
       }
@@ -1477,7 +1521,7 @@ Date: ${date} · Mood: ____
     return () => {
       cancelled = true;
     };
-  }, [editor, initialBodyManifestKey, initialRawContent]);
+  }, [editor, initialBodyManifestKey, initialRawContent, bodyLoadAttempt]);
 
   /* ── Header/footer: shown from the document, editable in place ─── */
   // Values for title / author fields in headers and footers.
@@ -1817,8 +1861,11 @@ Date: ${date} · Mood: ____
   /* ── Lock the editor during preview/review ────────────── */
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(mode !== "preview" && !proofreadReview && !isCollabConnecting, false);
-  }, [mode, editor, proofreadReview, isCollabConnecting]);
+    editor.setEditable(
+      mode !== "preview" && !proofreadReview && !isCollabConnecting && !bodyBlocked,
+      false,
+    );
+  }, [mode, editor, proofreadReview, isCollabConnecting, bodyBlocked]);
 
   /* ── Sync split-mode Markdown when returning to edit ──── */
   useEffect(() => {
@@ -2121,6 +2168,10 @@ Date: ${date} · Mood: ____
       try {
         const parsed = await resolveRichDocument(content);
         if (cancelled || !editor) return;
+        // The download can take seconds. Typing (or a save) during it wins:
+        // applying the remote version now would wipe it. The next save
+        // publishes this device's version, as it does for small pages.
+        if (savingRef.current || mdRef.current !== lastSavedMdRef.current) return;
         const { from, to } = editor.state.selection;
         if (parsed.kind === "rich") {
           if (!parsed.doc) return;
@@ -2441,7 +2492,7 @@ Date: ${date} · Mood: ____
   };
 
   const handleSave = async (silent = false): Promise<boolean> => {
-    if (saving || hydratingBody) return false;
+    if (saving || savingRef.current || bodyBlockedRef.current) return false;
 
     // In WYSIWYG mode, read from editor (avoids stale React state).
     // In split/preview mode, mdRef is updated by the textarea onChange.
@@ -2499,6 +2550,9 @@ Date: ${date} · Mood: ____
     if (!docChanged && !layoutChanged) return true;
 
     setSaving(true);
+    savingRef.current = true;
+    // The document as it is now; typing during the upload changes it.
+    const docAtSave = editor?.state.doc;
     const prevSavedMd = lastSavedMdRef.current;
     const prevSavedContent = lastSavedContentRef.current;
     const prevSavedDoc = lastSavedDocRef.current;
@@ -2526,12 +2580,19 @@ Date: ${date} · Mood: ____
       }
 
       lastSavedMdRef.current = mdToSave; // update before navigate() fires in saveNewDocument
-      // mdToSave is read fresh from the editor; mdRef can lag behind edits made
-      // without an update event (e.g. wrapping into page sheets), which would
-      // leave a just-saved page looking dirty and block the navigation.
-      if (mdRef.current !== mdToSave) {
-        mdRef.current = mdToSave;
-        setMd(mdToSave);
+      if (mode === "edit" && editor) {
+        // An upload can take seconds. If the user typed meanwhile, keep the
+        // editor's current text as unsaved (so autosave and the leave-page
+        // warning still see it) instead of resetting to what was saved.
+        // Otherwise sync mdRef, which can lag behind edits made without an
+        // update event (e.g. wrapping into page sheets) and would leave a
+        // just-saved page looking dirty and block the navigation.
+        const current =
+          editor.state.doc === docAtSave ? mdToSave : getEditorMarkdown(editor);
+        if (mdRef.current !== current) {
+          mdRef.current = current;
+          setMd(current);
+        }
       }
       lastSavedContentRef.current = contentToSave;
       // The navigation below is synchronous with the save; mark both saved now so
@@ -2589,6 +2650,7 @@ Date: ${date} · Mood: ____
       });
       return false;
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -2887,6 +2949,7 @@ Date: ${date} · Mood: ____
               setMode(newMode);
             }}
             onSave={() => handleSave(false)}
+            saveDisabled={bodyBlocked}
             handleDelete={handleDelete}
             onShare={handleShareClick}
             editor={formattingEditor}
@@ -2960,6 +3023,29 @@ Date: ${date} · Mood: ____
             onProofread={handleProofread}
             onCancelProofread={cancelProofread}
           />
+        )}
+        {bodyLoadError && (
+          <Alert
+            severity="error"
+            role="alert"
+            sx={{ borderRadius: 0 }}
+            action={
+              <Button
+                color="inherit"
+                size="small"
+                onClick={() => {
+                  setBodyLoadError(null);
+                  setBodyLoadAttempt((attempt) => attempt + 1);
+                }}
+              >
+                Retry
+              </Button>
+            }
+          >
+            This page's content couldn't be loaded
+            {bodyLoadHost ? ` from ${bodyLoadHost}` : ""}. Editing and saving
+            are paused so the page isn't overwritten. ({bodyLoadError})
+          </Alert>
         )}
         {isViewOnly && commentsEnabled && (
           <Box sx={{ display: "flex", justifyContent: "flex-end", p: 1, borderBottom: "1px solid", borderColor: "divider" }}>
