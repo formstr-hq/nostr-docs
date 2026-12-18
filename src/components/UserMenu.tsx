@@ -1,5 +1,5 @@
 // src/components/UserMenu.tsx
-import React, { useState } from "react";
+import React, { useState, useSyncExternalStore } from "react";
 import {
   Box,
   IconButton,
@@ -9,6 +9,7 @@ import {
   Divider,
   ListItemIcon,
   ListItemText,
+  Switch,
   Dialog,
   DialogTitle,
   DialogContent,
@@ -27,6 +28,9 @@ import MoreHorizIcon from "@mui/icons-material/MoreHoriz";
 import DownloadOutlinedIcon from "@mui/icons-material/DownloadOutlined";
 import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
 import AppsIcon from "@mui/icons-material/Apps";
+import CloudSyncOutlinedIcon from "@mui/icons-material/CloudSyncOutlined";
+import { onLocalFiles, setSyncAllFiles, syncAllFiles } from "../lib/localFiles";
+import { isDesktopApp } from "../lib/platform";
 import { nip19 } from "nostr-tools";
 import { useThemeMode } from "../contexts/ThemeModeContext";
 import { useUser } from "../contexts/UserContext";
@@ -79,6 +83,7 @@ export default function UserMenu({
   const [dictationOpen, setDictationOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const syncAll = useSyncExternalStore(onLocalFiles, syncAllFiles);
 
   const handleOpen = (e: React.MouseEvent<HTMLElement>) =>
     setAnchorEl(e.currentTarget);
@@ -405,6 +410,35 @@ export default function UserMenu({
             sx={{ minWidth: 0, my: 0 }}
           />
         </MenuItem>
+
+        {/* Desktop: every file on this computer also kept in the account */}
+        {isDesktopApp() && (
+          <MenuItem
+            data-testid="sync-all-files"
+            disabled={!user}
+            onClick={() => setSyncAllFiles(!syncAll)}
+            sx={{ px: 1.25, py: 0.6 }}
+          >
+            <ListItemIcon sx={{ minWidth: 26, mr: 0.75 }}>
+              <CloudSyncOutlinedIcon fontSize="small" />
+            </ListItemIcon>
+            <ListItemText
+              primary="Sync my files"
+              secondary={user ? "Encrypted, to your account" : "Sign in first"}
+              primaryTypographyProps={{ noWrap: true, sx: { fontSize: "0.82rem" } }}
+              secondaryTypographyProps={{ noWrap: true, variant: "caption", sx: { fontSize: "0.68rem" } }}
+              sx={{ minWidth: 0, my: 0 }}
+            />
+            <Switch
+              size="small"
+              color="secondary"
+              checked={syncAll}
+              tabIndex={-1}
+              sx={{ ml: 1, pointerEvents: "none" }}
+              slotProps={{ input: { "aria-label": "Sync my files to my account" } }}
+            />
+          </MenuItem>
+        )}
 
         {/* Dictation */}
         <MenuItem

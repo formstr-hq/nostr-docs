@@ -64,7 +64,9 @@ How the page reaches the files:
 - **Keep a copy in my account** (per file, off by default; the sync button in the file's top bar, or the card's
   menu): the file is also kept as a page in your account, uploaded after it opens and after every save, encrypted
   like any page. The button says where it stands (only on this computer, syncing, synced, failed with Try again).
-  If that page was edited elsewhere since, it isn't replaced and the file says so.
+  If that page was edited elsewhere since, it isn't replaced and the file says so. **Sync my files** (account menu,
+  or "For all my files" in any file's sync menu) turns it on or off for every file on the list and every file opened
+  later; a file can still be changed on its own afterwards. A file that isn't open uploads the next time it opens.
 - **Pages** (in your account) also keep a real Word copy in `Documents/Formstr Pages`, written after each save and
   when opened. Renaming the page renames the file; deleting the page deletes it. Double-clicking a copy opens its
   page. A copy edited in Word is never overwritten: the page offers to load those changes or ignore them.

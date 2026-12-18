@@ -63,6 +63,12 @@ export default function LocalFilePage() {
   const uploadRef = useRef(upload);
   uploadRef.current = upload;
 
+  // Turned on here, on the card, or for all files: the open file uploads now.
+  const syncing = !!entry?.upload;
+  useEffect(() => {
+    if (syncing && user && savedRef.current) uploadRef.current(savedRef.current);
+  }, [syncing, user]);
+
   const load = useCallback(
     async (useRecovery: boolean) => {
       const load = ++loads.current;
@@ -229,9 +235,7 @@ export default function LocalFilePage() {
           onOpenPage={entry.cloud && user ? () => navigate(pageRoute(entry.cloud!.address)) : undefined}
           onChange={(on) => {
             updateLocalFile(id, { upload: on || undefined });
-            if (!on) return;
-            if (!user) void loginModal();
-            else if (savedRef.current) upload(savedRef.current);
+            if (on && !user) void loginModal();
           }}
         />
       </Box>

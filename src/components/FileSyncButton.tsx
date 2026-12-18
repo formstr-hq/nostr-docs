@@ -4,8 +4,9 @@ import CloudDoneOutlinedIcon from "@mui/icons-material/CloudDoneOutlined";
 import CloudOffOutlinedIcon from "@mui/icons-material/CloudOffOutlined";
 import CloudSyncOutlinedIcon from "@mui/icons-material/CloudSyncOutlined";
 import ErrorOutlineIcon from "@mui/icons-material/ErrorOutline";
-import type { LocalFileEntry } from "../lib/localFiles";
+import { onLocalFiles, setSyncAllFiles, syncAllFiles, type LocalFileEntry } from "../lib/localFiles";
 import { cloudSyncStatus, onCloudSyncStatus } from "../lib/storage/cloudSync";
+import { useUser } from "../contexts/UserContext";
 
 export type FileSyncState = "off" | "syncing" | "synced" | "waiting" | "failed";
 
@@ -13,7 +14,9 @@ export type FileSyncState = "off" | "syncing" | "synced" | "waiting" | "failed";
 // eslint-disable-next-line react-refresh/only-export-components
 export function useFileSync(entry: LocalFileEntry): { state: FileSyncState; detail: string; at?: number } {
   const status = useSyncExternalStore(onCloudSyncStatus, () => cloudSyncStatus(entry.id));
+  const { user } = useUser();
   if (!entry.upload) return { state: "off", detail: "Only on this computer" };
+  if (!user) return { state: "waiting", detail: "Sign in to sync" };
   if (status?.state === "uploading") return { state: "syncing", detail: "Syncing…" };
   if (status?.state === "failed") return { state: "failed", detail: status.error };
   if (status?.state === "uploaded") return { state: "synced", detail: "Synced", at: status.at };
@@ -49,6 +52,7 @@ export default function FileSyncButton({
   onOpenPage?: () => void;
 }) {
   const { state, detail, at } = useFileSync(entry);
+  const all = useSyncExternalStore(onLocalFiles, syncAllFiles);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const label =
     state === "synced" && at ? `Synced ${time(at)}` : state === "failed" ? "Sync failed" : detail;
@@ -97,6 +101,25 @@ export default function FileSyncButton({
             color="secondary"
             onChange={(_, on) => onChange(on)}
             slotProps={{ input: { "aria-label": "Keep a copy in my account" } }}
+          />
+        </Box>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mt: 1.25 }}>
+          <Typography variant="caption" color="text.secondary" sx={{ flex: 1, lineHeight: 1.45 }}>
+            <Box component="span" sx={{ fontWeight: 700, color: "text.primary" }}>
+              For all my files
+            </Box>
+            <br />
+            Every file on your list and every file you open later.
+          </Typography>
+          <Switch
+            size="small"
+            checked={all}
+            color="secondary"
+            onChange={(_, on) => {
+              setSyncAllFiles(on);
+              onChange(on);
+            }}
+            slotProps={{ input: { "aria-label": "Keep every file in my account" } }}
           />
         </Box>
         {entry.upload && (

@@ -8,7 +8,7 @@ import type { PageLayout } from "./docLayout";
 import { serializeRichDocument } from "./documentFormat";
 import { docxToRichDocument, richDocumentToDocxBlob } from "./docxToDocument";
 import { fileStat, readFileAt, writeFileAt, type FileStat, type OpenedFile } from "./platform";
-import { kvGetJson, kvSetJson } from "./storage/kv";
+import { kvGet, kvGetJson, kvSet, kvSetJson } from "./storage/kv";
 import { readDocCopy, removeDocCopy, writeDocCopy } from "./storage/docs";
 
 export type LocalFormat = "docx" | "md" | "txt";
@@ -64,6 +64,19 @@ export function updateLocalFile(id: string, change: Partial<LocalFileEntry>): vo
   store(localFiles().map((entry) => (entry.id === id ? { ...entry, ...change } : entry)));
 }
 
+const SYNC_ALL_KEY = "formstr:files-sync-all";
+
+/** The app-wide choice: every file on the list, and every file opened later, is also kept in the account. */
+export function syncAllFiles(): boolean {
+  return kvGet(SYNC_ALL_KEY) === "1";
+}
+
+/** Turns the app-wide choice on or off, for every file on the list too (a file can still be changed on its own). */
+export function setSyncAllFiles(on: boolean): void {
+  kvSet(SYNC_ALL_KEY, on ? "1" : "0");
+  store(localFiles().map((entry) => ({ ...entry, upload: on || undefined })));
+}
+
 /** Takes a file off the list (the file itself stays). */
 export function forgetLocalFile(id: string): void {
   store(localFiles().filter((entry) => entry.id !== id));
@@ -100,7 +113,8 @@ export function rememberLocalFile(path: string, upload?: boolean): LocalFileEntr
     format,
     openedAt: Date.now(),
     ...(known?.cloud ? { cloud: known.cloud } : {}),
-    ...((upload ?? known?.upload) ? { upload: true } : {}),
+    // A file seen before keeps its own choice; a new one follows the app-wide one.
+    ...((upload ?? (known ? known.upload : syncAllFiles())) ? { upload: true } : {}),
   };
   store([entry, ...localFiles().filter((other) => other.id !== entry.id)].slice(0, MAX_LISTED));
   return entry;
