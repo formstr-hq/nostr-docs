@@ -45,7 +45,7 @@ How the page reaches the files:
 
 ## Files and links
 
-- **Files on this computer** (`.docx`, `.md`, `.txt`) are edited in place. Open file (Ctrl+O), a double-click once
+- **Files on this computer** (`.docx`, `.md`, `.txt`) are edited in place. The "Open a file" card beside "New page" (or Ctrl+O), a double-click once
   the app is installed, Open with, or a drop on the window opens the file itself; it then shows as a card among
   the pages, marked "On this computer". Ctrl+S writes the file; Save as (Ctrl+Shift+S) continues in a new file, and also turns a new draft
   into one. Unsaved edits go to a recovery copy right after you stop typing, so closing the app loses nothing. A
@@ -64,7 +64,7 @@ How the page reaches the files:
 - **Keep a copy in my account** (per file, off by default; the sync button in the file's top bar, or the card's
   menu): the file is also kept as a page in your account, uploaded after it opens and after every save, encrypted
   like any page. The button says where it stands (only on this computer, syncing, synced, failed with Try again).
-  If that page was edited elsewhere since, it isn't replaced and the file says so. **Sync my files** (account menu,
+  If that page was edited elsewhere since, it isn't replaced and the file says so. **Sync my files** (account menu, the "Open a file" card,
   or "For all my files" in any file's sync menu) turns it on or off for every file on the list and every file opened
   later; a file can still be changed on its own afterwards. A file that isn't open uploads the next time it opens.
 - **Pages** (in your account) also keep a real Word copy in `Documents/Formstr Pages`, written after each save and

@@ -1,6 +1,6 @@
 import { forgetDeletedPage } from "../lib/storage/forgetDeletedPage";
 import LocalFileCard, { fileTime } from "./LocalFileCard";
-import FolderOpenIcon from "@mui/icons-material/FolderOpen";
+import OpenFileCard from "./OpenFileCard";
 import { useLocalFiles } from "../contexts/LocalFilesContext";
 import type { LocalFileEntry } from "../lib/localFiles";
 import { isDesktopApp } from "../lib/platform";
@@ -507,7 +507,7 @@ export default function AllPagesView() {
   }, [workspaceItems, selectedTag, docTags, query, searchHits, sortBy, docTitles]);
 
   // Desktop: documents on this computer sit in the same grid, on All pages and Device.
-  const { files: localFileList, openFile } = useLocalFiles();
+  const { files: localFileList } = useLocalFiles();
   const shownFiles = useMemo(() => {
     if (!isDesktopApp() || selectedTag) return [];
     if (activeCategory !== "all" && activeCategory !== "device") return [];
@@ -660,25 +660,6 @@ export default function AllPagesView() {
           </Box>
         </Box>
 
-        <Box sx={{ display: "flex", gap: 1, flexDirection: { xs: "column", sm: "row" } }}>
-        {isDesktopApp() && (
-          <Button
-            variant="outlined"
-            color="secondary"
-            startIcon={<FolderOpenIcon />}
-            onClick={() => void openFile()}
-            sx={{
-              fontWeight: 700,
-              borderRadius: 1,
-              px: 2.25,
-              py: { xs: 1, sm: 0.85 },
-              fontSize: "0.85rem",
-              width: { xs: "100%", sm: "auto" },
-            }}
-          >
-            Open file
-          </Button>
-        )}
         <Button
           variant="contained"
           color="secondary"
@@ -698,7 +679,6 @@ export default function AllPagesView() {
         >
           New page
         </Button>
-        </Box>
       </Box>
 
       {/* ── Search & Workspace-scoped Tags ────────────────── */}
@@ -1268,6 +1248,8 @@ export default function AllPagesView() {
             New page
           </Typography>
         </Box>
+
+        {isDesktopApp() && <OpenFileCard />}
       </Box>
 
       {/* ── Mobile Persistent Bottom Workspace Bar (Tap or swipe up to switch workspace) ── */}
