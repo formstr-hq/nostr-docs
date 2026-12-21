@@ -27,6 +27,7 @@ import {
 } from "../src/lib/ooxml/body";
 import { applyRichDocumentToOoxml } from "../src/lib/ooxml/writer";
 import { ooxmlToRichDocument } from "../src/lib/ooxml/rich";
+import { HORIZONTAL_LINE, horizontalLineStyle, isHorizontalLine } from "../src/lib/ooxml/rule";
 import { embedNewImages } from "../src/lib/ooxml/bodyImages";
 import { applyLayoutToSection, pageSetupToLayout, parsePageSetup, sectionFromElement } from "../src/lib/ooxml/sections";
 
@@ -512,6 +513,37 @@ for (const fixture of fixtures) {
       edited.includes("Cell edited") &&
       order('w:name="abstract"', "Summary", '<w:bookmarkEnd w:id="3"/>', "Body text.", '<w:commentRangeStart w:id="5"/>', "Cell edited", 'w:name="citations"', "Last line", '<w:bookmarkEnd w:id="8"/>', "<w:sectPr"),
     edited,
+  );
+}
+
+{
+  console.log("\n== Word's horizontal line ==");
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const V = 'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"';
+  const line =
+    '<w:p><w:r><w:pict><v:rect id="_x0000_i1025" style="width:468pt;height:1.5pt" o:hralign="center" o:hrstd="t" o:hr="t" fillcolor="#a0a0a0" stroked="f"/></w:pict></w:r></w:p>';
+  const xml = `<w:document xmlns:w="${W}" ${V}><w:body><w:p><w:r><w:t>Above</w:t></w:r></w:p>${line}<w:p><w:r><w:t>Below</w:t></w:r></w:p></w:body></w:document>`;
+  const doc = ooxmlToRichDocument(parseDocumentXml(xml));
+  const node = doc.content?.find((child) => child.type === "ooxmlBlock");
+  check("a horizontal line is labelled as one", node?.attrs?.label === HORIZONTAL_LINE, JSON.stringify(node?.attrs?.label));
+  check(
+    "it is drawn grey and 1.5pt thick",
+    horizontalLineStyle(String(node?.attrs?.xml)).includes("height:1.5pt;background:#a0a0a0"),
+    horizontalLineStyle(String(node?.attrs?.xml)),
+  );
+  check(
+    "a line next to text is not taken for one",
+    !isHorizontalLine(line.replace("</w:pict></w:r>", "</w:pict></w:r><w:r><w:t>caption</w:t></w:r>")),
+  );
+  const parsed = parseDocumentXml(xml);
+  const edited = structuredClone(doc.content ?? []);
+  edited[0] = { type: "paragraph", content: [{ type: "text", text: "Above, edited" }] };
+  applyRichDocumentToOoxml(parsed, { type: "doc", content: edited });
+  const out = serializeDocumentXml(parsed);
+  check(
+    "the line is saved back as it was",
+    out.includes('style="width:468pt;height:1.5pt"') && out.includes("Above, edited") && out.includes("Below"),
+    out,
   );
 }
 

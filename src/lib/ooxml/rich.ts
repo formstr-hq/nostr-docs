@@ -5,6 +5,7 @@ import type {
   OoxmlRun,
   OoxmlTable,
 } from "./body";
+import { HORIZONTAL_LINE, isHorizontalLine } from "./rule";
 
 export function headingLevel(styleId: string | undefined): number | null {
   if (!styleId) return null;
@@ -85,6 +86,7 @@ function tableNode(table: OoxmlTable): JSONContent {
 }
 
 function rawLabel(xml: string): string {
+  if (isHorizontalLine(xml)) return HORIZONTAL_LINE;
   if (
     /<w:drawing[\s>]|<w:pict[\s>]|<mc:AlternateContent[\s>]|v:shape[\s>]|wps:wsp[\s>]/.test(
       xml,

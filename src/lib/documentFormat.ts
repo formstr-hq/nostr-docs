@@ -1,5 +1,6 @@
 import type { JSONContent } from "@tiptap/core";
 import type { EncryptedBlobRef } from "./encryptedBlob";
+import { HORIZONTAL_LINE, isHorizontalLine } from "./ooxml/rule";
 
 /**
  * Versioned envelope for the rich document body stored in KIND_RICH_DOCUMENT.
@@ -301,6 +302,9 @@ function blockToMarkdown(node: JSONContent, depth = 0): string {
     case "pageBreak":
       return '<div data-page-break="true"></div>';
     case "ooxmlBlock": {
+      if (node.attrs?.label === HORIZONTAL_LINE || isHorizontalLine(String(node.attrs?.xml ?? ""))) {
+        return "---";
+      }
       const label = String(node.attrs?.label ?? "Word content").replace(
         /"/g,
         "&quot;",
