@@ -77,6 +77,7 @@ import {
 } from "../../lib/docLayout";
 import { uploadBinaryToBlossom } from "../../blossom/client";
 import { registerFontFaceFromBlob } from "../../lib/fontRegister";
+import { blossomFetch } from "../../blossom/request";
 
 const DEFAULT_FONT_FAMILIES = [
   SYSTEM_FONT_FAMILY,
@@ -127,7 +128,7 @@ function makeUniqueFontFamily(baseName: string, existingFamilies: string[]) {
 async function resolveStoredFontBlob(entry: { blob: Blob; mimeType: string; blossomUrl?: string }) {
   if (entry.blossomUrl) {
     try {
-      const response = await fetch(entry.blossomUrl);
+      const response = await blossomFetch(entry.blossomUrl);
       if (response.ok) {
         const blob = await response.blob();
         if (blob.size > 0) {
@@ -147,6 +148,10 @@ type EditorMode = "edit" | "preview" | "split";
 type Props = {
   mode: EditorMode;
   saving: boolean;
+  /** Saving is blocked (the page body hasn't loaded). */
+  saveDisabled?: boolean;
+  /** Shown on the Save button while it is disabled. */
+  saveDisabledReason?: string;
   onSetMode: (mode: EditorMode) => void;
   onSave: () => void;
   handleDelete: () => void;
@@ -159,6 +164,8 @@ type Props = {
   isViewOnly: boolean;
   /** Latest signed event for this page, for the relay-coverage indicator. */
   relayEvent?: Event | null;
+  /** Decrypted content of relayEvent, for the Blossom storage mark. */
+  relayContent?: string | null;
   onAttachFile?: (files: FileList) => void;
   uploading?: boolean;
   isLocalOnly?: boolean;
@@ -200,6 +207,8 @@ type Props = {
 export function EditorToolbar({
   mode,
   saving,
+  saveDisabled = false,
+  saveDisabledReason,
   onSetMode,
   onSave,
   handleDelete,
@@ -210,6 +219,7 @@ export function EditorToolbar({
   onToggleFocusMode,
   isViewOnly,
   relayEvent = null,
+  relayContent = null,
   onAttachFile,
   uploading,
   isLocalOnly = false,
@@ -625,7 +635,7 @@ export function EditorToolbar({
                 alignItems: "center",
               }}
             >
-              <RelayPresenceIndicator event={relayEvent} relays={relays} />
+              <RelayPresenceIndicator event={relayEvent} relays={relays} content={relayContent} />
             </Box>
           )}
 
@@ -655,12 +665,15 @@ export function EditorToolbar({
 
           {/* Save Action (if logged in / has edit key) */}
           {!isViewOnly && (user || hasEditKey ? (
-            <Tooltip title={hasEditKey ? "Saving with shared key" : isLocalOnly ? "Saving to device only" : ""}>
+            <Tooltip title={saveDisabled && saveDisabledReason ? saveDisabledReason : hasEditKey ? "Saving with shared key" : isLocalOnly ? "Saving to device only" : ""}>
+              {/* A disabled button gets no hover events: the span carries the tooltip. */}
+              <span>
               <Button
                 variant="contained"
                 color="secondary"
                 size="small"
                 onClick={onSave}
+                disabled={saveDisabled}
                 startIcon={hasEditKey ? <VpnKeyIcon sx={{ fontSize: 14 }} /> : isLocalOnly ? <SmartphoneIcon sx={{ fontSize: 14 }} /> : undefined}
                 sx={{
                   fontWeight: 600,
@@ -674,6 +687,7 @@ export function EditorToolbar({
               >
                 {saving ? "Saving…" : "Save"}
               </Button>
+              </span>
             </Tooltip>
           ) : (
             <Button

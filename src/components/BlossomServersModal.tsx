@@ -1,21 +1,17 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
   Button,
-  Box,
-  IconButton,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Typography,
-  TextField,
-  List,
-  ListItem,
-  ListItemText,
 } from "@mui/material";
-import DeleteIcon from "@mui/icons-material/Delete";
-import AddIcon from "@mui/icons-material/Add";
 import { useBlossomServers } from "../contexts/BlossomContext";
+import { BUILD_SERVERS } from "../blossom/servers";
+import { canUseServer } from "../blossom/serverCheck";
+import StorageServerPicker from "./StorageServerPicker";
 
 type Props = {
   open: boolean;
@@ -23,98 +19,90 @@ type Props = {
 };
 
 export default function BlossomServersModal({ open, onClose }: Props) {
-  const { servers, addServer, removeServer } = useBlossomServers();
-  const [input, setInput] = useState("");
+  const { selectedServer, selectServer, checks, servers } = useBlossomServers();
+  const [picked, setPicked] = useState<string | null>(selectedServer);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  const handleAdd = () => {
-    const url = input.trim().replace(/\/$/, "");
-    if (!url) return;
+  useEffect(() => {
+    if (open) {
+      setPicked(selectedServer);
+      setError("");
+    }
+    // Reset only when the dialog opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        setError("URL must start with https://");
-        return;
-      }
-    } catch {
-      setError("Enter a valid URL (e.g. https://blossom.primal.net)");
+  const save = async () => {
+    if (!picked || picked === selectedServer) {
+      onClose();
       return;
     }
-
-    addServer(url);
-    setInput("");
+    setSaving(true);
     setError("");
+    try {
+      await selectServer(picked);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't save your choice.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 1.5, border: '1px solid', borderColor: 'divider', backgroundImage: 'none', bgcolor: 'background.paper' } }}>
-      <DialogTitle>Blossom Servers</DialogTitle>
+    <Dialog
+      open={open}
+      onClose={saving ? undefined : onClose}
+      maxWidth="sm"
+      fullWidth
+      PaperProps={{
+        sx: {
+          borderRadius: 1.5,
+          border: "1px solid",
+          borderColor: "divider",
+          backgroundImage: "none",
+          bgcolor: "background.paper",
+        },
+      }}
+    >
+      <DialogTitle>Storage server</DialogTitle>
 
       <DialogContent>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Encrypted files are uploaded to these servers. Files are uploaded to
-          all servers for redundancy; the first successful URL is used.
+          Pages larger than a Nostr event, and files you attach, are encrypted
+          and uploaded to the server you choose here. Smaller pages stay on
+          your relays. The list is saved to your Nostr profile and shared with
+          Formstr Sheets and Drive; changing it asks your signer to approve.
         </Typography>
 
-        <List disablePadding>
-          {servers.map((server) => (
-            <Box key={server}>
-              
-              <ListItem
-                disableGutters
-                sx={{ bgcolor: (theme) => `${theme.palette.primary.main}08`, borderRadius: 1, border: '1px solid rgba(255,255,255,0.06)', mb: 1, px: 2 }}
-                secondaryAction={
-                  <IconButton
-                    edge="end"
-                    size="small"
-                    onClick={() => removeServer(server)}
-                    disabled={servers.length === 1}
-                    title={
-                      servers.length === 1
-                        ? "At least one server is required"
-                        : "Remove server"
-                    }
-                  >
-                    <DeleteIcon fontSize="small" />
-                  </IconButton>
-                }
-              >
-                <ListItemText
-                  primary={server}
-                  primaryTypographyProps={{ variant: "body2", sx: { wordBreak: "break-all" } }}
-                />
-              </ListItem>
-            </Box>
-          ))}
-        </List>
+        {BUILD_SERVERS.length > 0 ? (
+          <Typography variant="body2">
+            This build stores files on {servers.join(", ")}.
+          </Typography>
+        ) : (
+          <StorageServerPicker value={picked} onChange={setPicked} allowRemove />
+        )}
 
-        <Box sx={{ display: "flex", gap: 1, mt: 2 }}>
-          <TextField
-            size="small"
-            fullWidth
-            placeholder="https://blossom.example.com"
-            value={input}
-            onChange={(e) => {
-              setInput(e.target.value);
-              setError("");
-            }}
-            onKeyDown={(e) => e.key === "Enter" && handleAdd()}
-            error={!!error}
-            helperText={error}
-          />
-          <Button
-            variant="contained" color="secondary" startIcon={<AddIcon />}
-            onClick={handleAdd}
-            sx={{ flexShrink: 0 }}
-          >
-            Add
-          </Button>
-        </Box>
+        {error && (
+          <Typography variant="body2" color="error" sx={{ mt: 1 }} role="alert">
+            {error}
+          </Typography>
+        )}
       </DialogContent>
 
       <DialogActions>
-        <Button onClick={onClose}>Close</Button>
+        <Button onClick={onClose} disabled={saving}>
+          Cancel
+        </Button>
+        <Button
+          variant="contained"
+          onClick={() => void save()}
+          disabled={saving || !picked || !canUseServer(picked ? checks[picked] : undefined)}
+          startIcon={saving ? <CircularProgress size={14} /> : undefined}
+        >
+          Save
+        </Button>
       </DialogActions>
     </Dialog>
   );

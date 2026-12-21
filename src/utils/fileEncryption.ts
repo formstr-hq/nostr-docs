@@ -1,3 +1,5 @@
+import { decryptSegmentedAll, parseSegmentedNonce } from "./segmentedFile";
+
 function bufToHex(buf: ArrayBuffer | Uint8Array): string {
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, "0"))
@@ -60,6 +62,13 @@ export async function decryptFile(
   decryptionKey: string,
   decryptionNonce: string,
 ): Promise<ArrayBuffer> {
+  // Attachments in Drive's segmented format say so in their nonce field.
+  const segmented = parseSegmentedNonce(decryptionNonce);
+  if (segmented) {
+    const plain = await decryptSegmentedAll(encryptedData, decryptionKey, segmented);
+    return plain.buffer.slice(plain.byteOffset, plain.byteOffset + plain.byteLength) as ArrayBuffer;
+  }
+
   const keyBytes = hexToBuf(decryptionKey);
   const nonce = hexToBuf(decryptionNonce);
 

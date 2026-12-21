@@ -34,7 +34,6 @@ import PagesLogo from "./PagesLogo";
 import UserMenu from "./UserMenu";
 import TrashDialog from "./TrashDialog";
 import ConfirmModal from "./common/ConfirmModal";
-import { deleteEvent } from "../nostr/deleteRequest";
 import { TemplatePickerDialog } from "./TemplatePickerDialog";
 import { clearDraft, loadDraft, saveDraft } from "../lib/draftStore";
 import { normalizePageLayout } from "../lib/docLayout";
@@ -44,7 +43,6 @@ import type { DocumentTemplate } from "../lib/docTemplates";
 import {
   loadTrashedEvents,
   removeLocalEvent,
-  trashLocalEvent,
 } from "../lib/localStore";
 import { useDocumentContext } from "../contexts/DocumentContext";
 import { useSharedPages } from "../contexts/SharedDocsContext";
@@ -56,6 +54,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { nip19 } from "nostr-tools";
 import { encodeNKeys } from "../utils/nkeys";
 import RelayPresenceIndicator from "./RelayPresenceIndicator";
+import CloudOutlinedIcon from "@mui/icons-material/CloudOutlined";
+import { blobStorageOf, storageNoun } from "../lib/blobStorage";
 import {
   heuristicTitle,
   useDocSearch,
@@ -183,6 +183,7 @@ export default function AllPagesView() {
     localOnlyAddresses,
     unmarkVisited,
     removeDocument,
+    deleteDocument,
     getDocumentKeys,
   } = useDocumentContext();
   const { sharedDocuments, getKeys } = useSharedPages();
@@ -351,23 +352,14 @@ export default function AllPagesView() {
 
   const handleConfirmDelete = async () => {
     if (!pendingDelete) return;
-    const { address, localOnly, eventIds } = pendingDelete;
+    const { address, localOnly } = pendingDelete;
     setPendingDelete(null);
-    if (!localOnly) {
-      try {
-        await deleteEvent({
-          address,
-          relays,
-          reason: "User requested deletion",
-          eventIds,
-        });
-      } catch (err) {
-        console.error("Failed to publish deletion event:", err);
-        setDeleteError("Failed to delete from relays");
-      }
+    try {
+      await deleteDocument(address, { localOnly });
+    } catch (err) {
+      console.error("Failed to publish deletion event:", err);
+      setDeleteError("Failed to delete from relays");
     }
-    removeDocument(address);
-    await trashLocalEvent(address).catch(() => {});
     loadTrashedEvents()
       .then((items) => setTrashCount(items.length))
       .catch(() => {});
@@ -903,6 +895,7 @@ export default function AllPagesView() {
           if (!latest) return null;
 
           const { event, decryptedContent } = latest;
+          const storage = blobStorageOf(decryptedContent);
           const customTitle = docTitles.get(address);
           const titleTag = event.tags.find((t) => t[0] === "title")?.[1];
           const displayTitle =
@@ -1127,10 +1120,19 @@ export default function AllPagesView() {
                 <span>{formatRelativeTime(event.created_at)}</span>
                 {isRelaySynced &&
                   (address.split(":")[1] === user?.pubkey ? (
-                    <RelayPresenceIndicator event={event} relays={relays} />
+                    <RelayPresenceIndicator event={event} relays={relays} content={decryptedContent} />
                   ) : (
-                    <Tooltip title="Synced to relays">
+                    <Tooltip
+                      title={
+                        storage
+                          ? `Synced to relays · ${storageNoun(storage)} on ${storage.servers.map((s) => s.host).join(", ")}`
+                          : "Synced to relays"
+                      }
+                    >
                       <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.3 }}>
+                        {storage && (
+                          <CloudOutlinedIcon sx={{ fontSize: 14, mr: 0.35, color: "text.secondary" }} />
+                        )}
                         <Box sx={{ width: 4, height: 4, borderRadius: "50%", bgcolor: "#34D399" }} />
                         <Box sx={{ width: 4, height: 4, borderRadius: "50%", bgcolor: "#34D399" }} />
                       </Box>

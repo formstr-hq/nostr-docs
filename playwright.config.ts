@@ -62,6 +62,9 @@ export default defineConfig({
       env: {
         VITE_DEFAULT_RELAYS: `ws://localhost:${RELAY_PORT}`,
         VITE_DEFAULT_BLOSSOM: `http://localhost:${BLOSSOM_PORT}`,
+        // Delete replaced page parts 3 s after the new version is on a relay
+        // (2 minutes in the app), so the cleanup tests stay quick.
+        VITE_BLOB_RELEASE_GRACE_MS: "3000",
       },
     },
   ],

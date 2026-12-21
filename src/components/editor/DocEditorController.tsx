@@ -112,7 +112,6 @@ import {
   saveLocalDocState,
   markBroadcast,
   removeLocalEvent,
-  trashLocalEvent,
   setLocalOnlyFlag,
   clearVisitedFlag,
 } from "../../lib/localStore";
@@ -133,7 +132,7 @@ import ShareModal from "../ShareModal";
 import PublishArticleDialog from "../PublishArticleDialog";
 import { buildShareUrl, buildSharedDocPath, handleGeneratePrivateLink, handleSharePublic } from "./utils";
 import { encryptContent } from "../../utils/encryption";
-import { encryptFile } from "../../utils/fileEncryption";
+import { encryptFileSegmented } from "../../utils/segmentedFile";
 import { uploadToBlossom } from "../../blossom/client";
 import { useBlossomServers } from "../../contexts/BlossomContext";
 import {
@@ -164,11 +163,14 @@ import {
 import {
   parseDocumentContent,
   serializeRichDocument,
-  type BodyManifest,
   type OoxmlSource,
+  type ParsedDocumentContent,
 } from "../../lib/documentFormat";
+import { confirmPublished, queueReplacedBlobs } from "../../lib/pageBlobs";
+import { BlobDownloadError } from "../../lib/encryptedBlob";
 import {
   prepareRichDocumentForStorage,
+  parseWithKnownBody,
   resolveRichDocument,
 } from "../../lib/bodyChunking";
 import {
@@ -368,6 +370,7 @@ export function DocumentEditorController({
     selectedDocumentId,
     setSelectedDocumentId,
     removeDocument,
+    deleteDocument,
     addDocument,
     addImportedDocument,
     localOnlyAddresses,
@@ -528,7 +531,9 @@ export function DocumentEditorController({
     (selectedDocumentId ? docLayouts.get(selectedDocumentId) : undefined) ??
     legacyLayout;
   const initialRawContent = draftContent || initialContent;
-  const initialParsed = parseDocumentContent(initialRawContent);
+  // A body this tab already holds (just saved, or opened before) is used
+  // straight away, so the editor never mounts empty while it downloads.
+  const initialParsed = parseWithKnownBody(initialRawContent);
   const initialMarkdown =
     initialParsed.kind === "markdown" ? initialParsed.markdown : "";
   // TipTap accepts either a Markdown string (legacy) or a ProseMirror JSON doc.
@@ -567,6 +572,9 @@ export function DocumentEditorController({
     isViewOnly || !isDraft ? "preview" : "edit",
   );
   const [saving, setSaving] = useState(false);
+  // Set synchronously, so effects and a second save see a save in flight
+  // before React re-renders.
+  const savingRef = useRef(false);
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(
     activeVersion ? new Date(activeVersion.event.created_at * 1000) : null,
   );
@@ -832,7 +840,7 @@ export function DocumentEditorController({
     rect: DOMRect;
   } | null>(null);
 
-  const { servers: blossomServers } = useBlossomServers();
+  const { servers: blossomServers, requireUploadServers } = useBlossomServers();
 
   // Each in-flight upload gets a unique entry so multiple concurrent uploads
   // are all visible and the button stays disabled until all finish.
@@ -856,20 +864,48 @@ export function DocumentEditorController({
         }
       : undefined,
   );
-  const bodyManifestRef = useRef<BodyManifest | undefined>(
-    initialParsed.kind === "rich" ? initialParsed.bodyManifest : undefined,
-  );
-  const blossomKeyRef = useRef<string | undefined>(
-    initialParsed.kind === "rich" ? initialParsed.blossomKey : undefined,
-  );
+  // The newest version of each page this tab signed, by page address. The
+  // version list fills in asynchronously, so a save right after another one
+  // would otherwise not see its own previous version yet.
+  const ownSignedRef = useRef(new Map<string, { content: string; createdAt: number }>());
   const lastSavedDocRef = useRef<string>(
     initialParsed.kind === "rich" && initialParsed.doc
       ? JSON.stringify(initialParsed.doc)
       : "",
   );
   const [hydratingBody, setHydratingBody] = useState(
-    initialParsed.kind === "rich" && !!initialParsed.bodyManifest,
+    initialParsed.kind === "rich" &&
+      !!initialParsed.bodyManifest &&
+      !initialParsed.doc,
   );
+  // The page body on Blossom couldn't be downloaded. The editor then holds an
+  // empty placeholder, so editing and saving stay blocked until it loads:
+  // saving would replace the real page with that placeholder.
+  const [bodyLoadError, setBodyLoadError] = useState<string | null>(null);
+  const [bodyLoadAttempt, setBodyLoadAttempt] = useState(0);
+  const bodyBlocked = hydratingBody || !!bodyLoadError;
+  const bodyLoadHost = (() => {
+    const src = initialParsed.kind === "rich" ? initialParsed.bodyManifest?.chunks[0]?.src : undefined;
+    try {
+      return src ? new URL(src).host : "";
+    } catch {
+      return "";
+    }
+  })();
+  const bodyBlockedRef = useRef(bodyBlocked);
+  bodyBlockedRef.current = bodyBlocked;
+  // Parts downloaded so far while a big page loads, for the loading notice.
+  const [bodyLoadProgress, setBodyLoadProgress] = useState<{ done: number; total: number } | null>(null);
+  // Another device saved this page while this one had unsaved typing. Holds
+  // that version's content until the user loads it or keeps their own;
+  // autosave waits meanwhile so it doesn't silently replace their changes.
+  const [remoteChange, setRemoteChange] = useState<string | null>(null);
+  const remoteChangeRef = useRef<string | null>(null);
+  remoteChangeRef.current = remoteChange;
+  // Which document's body has been loaded into this editor. Later versions of
+  // the same document arrive through the resync effect, which checks for
+  // unsaved typing; the first load must not run again for them.
+  const hydratedDocRef = useRef<string | null>(null);
   // Always-current markdown projection — avoids stale closures in effects/save
   const mdRef = useRef<string>(initialMarkdown);
   const editorRef = useRef<Editor | null>(null);
@@ -1449,24 +1485,45 @@ Date: ${date} · Mood: ____
             ...(parsed.packageRef ? { packageRef: parsed.packageRef } : {}),
           }
         : undefined;
-    bodyManifestRef.current =
-      parsed.kind === "rich" ? parsed.bodyManifest : undefined;
-    blossomKeyRef.current =
-      parsed.kind === "rich" ? parsed.blossomKey : undefined;
   }, [activeVersion?.event.id]);
 
   /* ── Hydrate a chunked body from Blossom ───────────────── */
   const initialBodyManifest =
-    initialParsed.kind === "rich" ? initialParsed.bodyManifest : undefined;
+    initialParsed.kind === "rich" && !initialParsed.doc
+      ? initialParsed.bodyManifest
+      : undefined;
   const initialBodyManifestKey = initialBodyManifest ? initialRawContent : "";
   useEffect(() => {
-    if (!editor || !initialBodyManifestKey) return;
+    if (!editor) return;
+    const docKey = selectedDocumentId ?? "";
+    if (!initialBodyManifestKey) {
+      // The body came with the content (inline, or already held by this
+      // tab): it is loaded.
+      if (initialRawContent) hydratedDocRef.current = docKey;
+      return;
+    }
+    // This tab's own save: the editor already shows exactly this body.
+    if (lastSavedContentRef.current === initialRawContent && lastSavedDocRef.current) {
+      hydratedDocRef.current = docKey;
+      setHydratingBody(false);
+      return;
+    }
+    // Already loaded: a newer version is a remote update, which the resync
+    // effect applies only when there is no unsaved typing to lose.
+    if (hydratedDocRef.current === docKey) return;
     let cancelled = false;
     setHydratingBody(true);
+    setBodyLoadError(null);
+    setBodyLoadProgress(null);
     (async () => {
       try {
-        const resolved = await resolveRichDocument(initialRawContent);
-        if (cancelled || resolved.kind !== "rich" || !resolved.doc) return;
+        const resolved = await resolveRichDocument(initialRawContent, (done, total) => {
+          if (!cancelled) setBodyLoadProgress({ done, total });
+        });
+        if (cancelled) return;
+        if (resolved.kind !== "rich" || !resolved.doc) {
+          throw new Error("The stored page has no content");
+        }
         editor.commands.setContent(
           layout.canvasType === "page" ? wrapInPages(resolved.doc) : resolved.doc,
           { emitUpdate: false },
@@ -1477,10 +1534,18 @@ Date: ${date} · Mood: ____
         lastSavedMdRef.current = markdown;
         lastSavedContentRef.current = initialRawContent;
         lastSavedDocRef.current = JSON.stringify(resolved.doc);
-        bodyManifestRef.current = resolved.bodyManifest;
-        blossomKeyRef.current = resolved.blossomKey;
+        hydratedDocRef.current = docKey;
       } catch (err) {
         console.error("Could not load page body:", err);
+        if (!cancelled) {
+          setBodyLoadError(
+            typeof navigator !== "undefined" && navigator.onLine === false
+              ? "You're offline. It will load by itself once you're back online."
+              : err instanceof BlobDownloadError && err.missing
+                ? "The storage server no longer has part of it."
+                : "The storage server didn't send it. It may be busy or down for a moment.",
+          );
+        }
       } finally {
         if (!cancelled) setHydratingBody(false);
       }
@@ -1488,7 +1553,24 @@ Date: ${date} · Mood: ____
     return () => {
       cancelled = true;
     };
-  }, [editor, initialBodyManifestKey, initialRawContent]);
+  }, [editor, initialBodyManifestKey, initialRawContent, bodyLoadAttempt]);
+
+  // After a failed load, try again by itself when the connection comes back
+  // or the user returns to this tab; the Retry button covers the rest.
+  useEffect(() => {
+    if (!bodyLoadError) return;
+    const retry = () => {
+      if (document.visibilityState === "hidden") return;
+      setBodyLoadError(null);
+      setBodyLoadAttempt((attempt) => attempt + 1);
+    };
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => {
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [bodyLoadError]);
 
   /* ── Header/footer: shown from the document, editable in place ─── */
   // Values for title / author fields in headers and footers.
@@ -1831,8 +1913,11 @@ Date: ${date} · Mood: ____
   /* ── Lock the editor during preview/review ────────────── */
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(mode !== "preview" && !proofreadReview && !isCollabConnecting, false);
-  }, [mode, editor, proofreadReview, isCollabConnecting]);
+    editor.setEditable(
+      mode !== "preview" && !proofreadReview && !isCollabConnecting && !bodyBlocked,
+      false,
+    );
+  }, [mode, editor, proofreadReview, isCollabConnecting, bodyBlocked]);
 
   /* ── Sync split-mode Markdown when returning to edit ──── */
   useEffect(() => {
@@ -2097,6 +2182,7 @@ Date: ${date} · Mood: ____
       if (isViewOnlyRef.current) return;   // never save read-only views
       if (!mdRef.current.trim()) return;   // don't save blank content
       if (selectedDocIdRef.current !== armedDocId) return; // doc switched — abort
+      if (remoteChangeRef.current) return; // the user hasn't chosen which version to keep
       if (isCollabDocRef.current) {
         // A partitioned/stale collab client shouldn't snapshot a regressed view
         // over the others' work: only save when recently sync-stepped (kept fresh
@@ -2111,7 +2197,59 @@ Date: ${date} · Mood: ____
     }, AUTO_SAVE_DELAY_MS);
 
     return () => clearTimeout(timer);
-  }, [md, layout]);
+  }, [md, layout, remoteChange]);
+
+  /** Show another device's version of this page, replacing the editor's content. */
+  // Set in an effect (not during render) because it writes the editor's refs.
+  const applyRemoteContentRef = useRef<(parsed: ParsedDocumentContent, content: string) => void>(
+    () => {},
+  );
+  useEffect(() => {
+    applyRemoteContentRef.current = (parsed: ParsedDocumentContent, content: string) => {
+      if (!editor) return;
+      const { from, to } = editor.state.selection;
+      if (parsed.kind === "rich") {
+        if (!parsed.doc) return;
+        editor.commands.setContent(
+          layout.canvasType === "page" ? wrapInPages(parsed.doc) : parsed.doc,
+          { emitUpdate: false },
+        );
+        lastSavedDocRef.current = JSON.stringify(parsed.doc);
+      } else {
+        editor.commands.setContent(parsed.markdown, { emitUpdate: false });
+        lastSavedDocRef.current = "";
+      }
+      const markdown = getEditorMarkdown(editor);
+      mdRef.current = markdown;
+      setMd(markdown);
+      lastSavedMdRef.current = markdown;
+      lastSavedContentRef.current = content;
+      // Restore cursor, clamped to new doc length in case content shrank
+      const docSize = editor.state.doc.content.size;
+      editor.commands.setTextSelection({
+        from: Math.min(from, docSize),
+        to: Math.min(to, docSize),
+      });
+      setWordCount(editor.storage.characterCount.words());
+      setCharCount(editor.storage.characterCount.characters());
+      setRemoteChange(null);
+    };
+  });
+
+  const loadRemoteChange = async () => {
+    const content = remoteChange;
+    if (!content) return;
+    try {
+      applyRemoteContentRef.current(await resolveRichDocument(content), content);
+    } catch (err) {
+      console.error("Could not load the other version:", err);
+      setToast({
+        open: true,
+        message: "Couldn't load the other device's version. Try again in a moment.",
+        severity: "error",
+      });
+    }
+  };
 
   /* ── Resync when active version changes (relay updates) ── */
   useEffect(() => {
@@ -2124,41 +2262,28 @@ Date: ${date} · Mood: ____
     // Markdown snapshot.
     if (isCollabDocRef.current) return;
     if (!activeVersion) return;
-    // Never clobber unsaved changes the user is currently editing
-    if (mdRef.current !== lastSavedMdRef.current) return;
     const content = activeVersion.decryptedContent ?? "";
+    // This tab's own save coming back: the editor already shows it, and
+    // re-applying a big page would freeze the editor for nothing.
+    if (content === lastSavedContentRef.current) return;
+    // Never clobber unsaved changes: tell the user instead, so they choose.
+    if (mdRef.current !== lastSavedMdRef.current) {
+      setRemoteChange(content);
+      return;
+    }
     let cancelled = false;
     (async () => {
       try {
         const parsed = await resolveRichDocument(content);
         if (cancelled || !editor) return;
-        const { from, to } = editor.state.selection;
-        if (parsed.kind === "rich") {
-          if (!parsed.doc) return;
-          editor.commands.setContent(
-            layout.canvasType === "page" ? wrapInPages(parsed.doc) : parsed.doc,
-            { emitUpdate: false },
-          );
-          lastSavedDocRef.current = JSON.stringify(parsed.doc);
-          bodyManifestRef.current = parsed.bodyManifest;
-          blossomKeyRef.current = parsed.blossomKey;
-        } else {
-          editor.commands.setContent(parsed.markdown, { emitUpdate: false });
-          lastSavedDocRef.current = "";
+        // The download can take seconds. Typing (or a save) during it wins:
+        // applying the remote version now would wipe it, so the user is
+        // asked instead.
+        if (savingRef.current || mdRef.current !== lastSavedMdRef.current) {
+          if (content !== lastSavedContentRef.current) setRemoteChange(content);
+          return;
         }
-        const markdown = getEditorMarkdown(editor);
-        mdRef.current = markdown;
-        setMd(markdown);
-        lastSavedMdRef.current = markdown;
-        lastSavedContentRef.current = content;
-        // Restore cursor, clamped to new doc length in case content shrank
-        const docSize = editor.state.doc.content.size;
-        editor.commands.setTextSelection({
-          from: Math.min(from, docSize),
-          to: Math.min(to, docSize),
-        });
-        setWordCount(editor.storage.characterCount.words());
-        setCharCount(editor.storage.characterCount.characters());
+        applyRemoteContentRef.current(parsed, content);
       } catch (err) {
         console.error("Could not resync page body:", err);
       }
@@ -2175,8 +2300,15 @@ Date: ${date} · Mood: ____
     const target = formattingEditor ?? editor;
     if (!target) return;
 
-    if (blossomServers.length === 0) {
-      setToast({ open: true, message: "No blossom servers configured", severity: "error" });
+    let uploadServers: string[];
+    try {
+      uploadServers = await requireUploadServers();
+    } catch (err) {
+      setToast({
+        open: true,
+        message: err instanceof Error ? err.message : "Choose a storage server first",
+        severity: "error",
+      });
       return;
     }
 
@@ -2184,9 +2316,10 @@ Date: ${date} · Mood: ____
     setUploadQueue((q) => [...q, { id: uploadId, filename: file.name }]);
 
     try {
+      // Segmented (Drive's format): a big video can play before it's all downloaded.
       const { encryptedData, decryptionKey, decryptionNonce, x } =
-        await encryptFile(file);
-      const url = await uploadToBlossom(blossomServers, encryptedData, x);
+        await encryptFileSegmented(file);
+      const url = await uploadToBlossom(uploadServers, encryptedData, x);
 
       // Move cursor to end of current selection first — prevents replacing a
       // selected file node when the user uploads another while one is selected.
@@ -2227,6 +2360,8 @@ Date: ${date} · Mood: ____
     content: string,
     localOnly = false,
     kind: number = documentKind,
+    /** The stored version this one replaces; its unused blobs are released. */
+    replaces?: string,
   ) => {
     const dTag = address.split(":")?.[2];
     // v2: the content event's `a` tag is the capability-derived room (not the
@@ -2286,6 +2421,11 @@ Date: ${date} · Mood: ____
       });
     }
 
+    ownSignedRef.current.set(address, { content, createdAt: stored.created_at });
+    // Blobs only the replaced version used are deleted once a relay has this
+    // one (queued now, so an offline save finishes the cleanup later).
+    if (!localOnly) queueReplacedBlobs(address, replaces, content, stored.created_at);
+
     // 1. Update React state (in-memory, for immediate UI). v2 group versions are
     //    keyed by the root address so every author lands under one document.
     addDocument(
@@ -2316,6 +2456,7 @@ Date: ${date} · Mood: ____
       try {
         await publishEvent(stored, relays);
         await markBroadcast(address);
+        confirmPublished(address, stored.created_at);
         markLocalOnly(address, false);
       } catch (err) {
         console.warn("Relay broadcast failed (saved locally):", err);
@@ -2359,8 +2500,21 @@ Date: ${date} · Mood: ____
     return dTag;
   };
 
-  const saveExistingDocument = async (address: string, content: string) => {
-    await saveSnapshotWithAddress(address, content, isLocalOnly, documentKind);
+  const saveExistingDocument = async (address: string, content: string, replaces?: string) => {
+    await saveSnapshotWithAddress(address, content, isLocalOnly, documentKind, replaces);
+  };
+
+  /** This author's newest stored version of a page, as stored content. */
+  const ownPreviousContent = (address: string): string | undefined => {
+    const me = editKey ? getPublicKey(hexToBytes(editKey)) : user?.pubkey;
+    if (!me) return undefined;
+    const listed = documents
+      .get(address)
+      ?.versions.filter((version) => version.event.pubkey === me && version.decryptedContent)
+      .at(-1);
+    const signed = ownSignedRef.current.get(address);
+    if (signed && (!listed || signed.createdAt >= listed.event.created_at)) return signed.content;
+    return listed?.decryptedContent;
   };
 
   /**
@@ -2444,7 +2598,7 @@ Date: ${date} · Mood: ____
   };
 
   const handleSave = async (silent = false): Promise<boolean> => {
-    if (saving || hydratingBody) return false;
+    if (saving || savingRef.current || bodyBlockedRef.current) return false;
 
     // In WYSIWYG mode, read from editor (avoids stale React state).
     // In split/preview mode, mdRef is updated by the textarea onChange.
@@ -2502,38 +2656,52 @@ Date: ${date} · Mood: ____
     if (!docChanged && !layoutChanged) return true;
 
     setSaving(true);
+    savingRef.current = true;
+    // The document as it is now; typing during the upload changes it.
+    const docAtSave = editor?.state.doc;
     const prevSavedMd = lastSavedMdRef.current;
     const prevSavedContent = lastSavedContentRef.current;
     const prevSavedDoc = lastSavedDocRef.current;
-    const prevSavedManifest = bodyManifestRef.current;
-    const prevBlossomKey = blossomKeyRef.current;
     const prevSavedLayout = lastSavedLayoutRef.current;
     let contentToSave = lastSavedContentRef.current;
+    // The version this save replaces on the relays: this author's own newest
+    // one. Its unchanged parts are reused, and the rest are deleted once the
+    // new version is published. A new page or an upgraded legacy page
+    // replaces nothing.
+    const replaces =
+      isDraft || upgradeAddress ? undefined : ownPreviousContent(selectedDocumentId!);
+    const replacedParsed = replaces ? parseDocumentContent(replaces) : undefined;
 
     try {
       if (writesRich && docToSave) {
         const prepared = await prepareRichDocumentForStorage(docToSave, {
           ooxml: sourcePackageRef.current,
           servers: blossomServers,
+          requireServers: requireUploadServers,
           localOnly: isLocalOnly || (isDraft && draftLocalOnly),
-          previous: bodyManifestRef.current,
-          blossomKey: blossomKeyRef.current,
+          previous: replacedParsed?.kind === "rich" ? replacedParsed.bodyManifest : undefined,
+          blossomKey: replacedParsed?.kind === "rich" ? replacedParsed.blossomKey : undefined,
         });
         contentToSave = prepared.content;
-        bodyManifestRef.current = prepared.bodyManifest;
-        blossomKeyRef.current = prepared.blossomKey;
         lastSavedDocRef.current = JSON.stringify(docToSave);
       } else if (!writesRich) {
         contentToSave = mdToSave;
       }
 
       lastSavedMdRef.current = mdToSave; // update before navigate() fires in saveNewDocument
-      // mdToSave is read fresh from the editor; mdRef can lag behind edits made
-      // without an update event (e.g. wrapping into page sheets), which would
-      // leave a just-saved page looking dirty and block the navigation.
-      if (mdRef.current !== mdToSave) {
-        mdRef.current = mdToSave;
-        setMd(mdToSave);
+      if (mode === "edit" && editor) {
+        // An upload can take seconds. If the user typed meanwhile, keep the
+        // editor's current text as unsaved (so autosave and the leave-page
+        // warning still see it) instead of resetting to what was saved.
+        // Otherwise sync mdRef, which can lag behind edits made without an
+        // update event (e.g. wrapping into page sheets) and would leave a
+        // just-saved page looking dirty and block the navigation.
+        const current =
+          editor.state.doc === docAtSave ? mdToSave : getEditorMarkdown(editor);
+        if (mdRef.current !== current) {
+          mdRef.current = current;
+          setMd(current);
+        }
       }
       lastSavedContentRef.current = contentToSave;
       // The navigation below is synchronous with the save; mark both saved now so
@@ -2550,11 +2718,13 @@ Date: ${date} · Mood: ____
           saveLayout,
         );
       } else {
-        if (docChanged) await saveExistingDocument(selectedDocumentId!, contentToSave);
+        if (docChanged) await saveExistingDocument(selectedDocumentId!, contentToSave, replaces);
         if (layoutChanged) await setDocLayout(selectedDocumentId!, saveLayout);
       }
       setLastSavedAt(new Date());
       setWasAutoSaved(silent);
+      // A manual save is the user choosing to keep their version.
+      setRemoteChange((pending) => (!silent || pending === contentToSave ? null : pending));
       if (!silent) {
         setToast({ open: true, message: "Saved", severity: "success" });
       }
@@ -2577,8 +2747,6 @@ Date: ${date} · Mood: ____
       lastSavedMdRef.current = prevSavedMd; // restore so unsaved indicator reappears
       lastSavedContentRef.current = prevSavedContent;
       lastSavedDocRef.current = prevSavedDoc;
-      bodyManifestRef.current = prevSavedManifest;
-      blossomKeyRef.current = prevBlossomKey;
       lastSavedLayoutRef.current = prevSavedLayout;
       console.error("Save failed:", err);
       setToast({
@@ -2591,6 +2759,7 @@ Date: ${date} · Mood: ____
       });
       return false;
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -2605,13 +2774,7 @@ Date: ${date} · Mood: ____
     const address = selectedDocumentId!;
 
     if (skipPrompt) {
-      await deleteEvent({
-        address,
-        relays,
-        reason: "User requested deletion",
-        eventIds: history?.versions.map((v) => v.event.id) ?? [],
-      });
-      removeDocument(address);
+      await deleteDocument(address, { localOnly: false });
       removeLocalEvent(address).catch(() => { });
       navigate("/");
       return;
@@ -2889,6 +3052,12 @@ Date: ${date} · Mood: ____
               setMode(newMode);
             }}
             onSave={() => handleSave(false)}
+            saveDisabled={bodyBlocked}
+            saveDisabledReason={
+              bodyLoadError
+                ? "Saving is paused because this page's content couldn't be loaded"
+                : "Wait for the page to finish loading"
+            }
             handleDelete={handleDelete}
             onShare={handleShareClick}
             editor={formattingEditor}
@@ -2897,6 +3066,7 @@ Date: ${date} · Mood: ____
             onToggleFocusMode={handleToggleFocusMode}
             isViewOnly={isViewOnly}
             relayEvent={isLocalOnly ? null : (history?.versions.at(-1)?.event ?? null)}
+            relayContent={isLocalOnly ? null : (history?.versions.at(-1)?.decryptedContent ?? null)}
             onAttachFile={(files) => Array.from(files).forEach(handleFileUpload)}
             uploading={uploading}
             isLocalOnly={isLocalOnly}
@@ -2961,6 +3131,63 @@ Date: ${date} · Mood: ____
             onProofread={handleProofread}
             onCancelProofread={cancelProofread}
           />
+        )}
+        {hydratingBody && (
+          <Alert
+            severity="info"
+            role="status"
+            icon={<CircularProgress size={18} />}
+            sx={{ borderRadius: 0 }}
+          >
+            Loading this page
+            {bodyLoadProgress && bodyLoadProgress.total > 1
+              ? ` (part ${Math.min(bodyLoadProgress.done + 1, bodyLoadProgress.total)} of ${bodyLoadProgress.total})`
+              : ""}
+            … You can edit it once it has loaded.
+          </Alert>
+        )}
+        {remoteChange && !isViewOnly && (
+          <Alert
+            severity="warning"
+            role="alert"
+            sx={{ borderRadius: 0 }}
+            action={
+              <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+                <Button color="inherit" size="small" onClick={() => setRemoteChange(null)}>
+                  Keep mine
+                </Button>
+                <Button color="inherit" size="small" onClick={loadRemoteChange}>
+                  Discard mine, load theirs
+                </Button>
+              </Box>
+            }
+          >
+            This page was saved on another device while you were editing. Your
+            changes are still here, but saving them will replace that version.
+          </Alert>
+        )}
+        {bodyLoadError && (
+          <Alert
+            severity="error"
+            role="alert"
+            sx={{ borderRadius: 0 }}
+            action={
+              <Button
+                color="inherit"
+                size="small"
+                onClick={() => {
+                  setBodyLoadError(null);
+                  setBodyLoadAttempt((attempt) => attempt + 1);
+                }}
+              >
+                Retry
+              </Button>
+            }
+          >
+            This page's content couldn't be loaded
+            {bodyLoadHost ? ` from ${bodyLoadHost}` : ""}. {bodyLoadError} Editing
+            and saving are paused until it loads, so the page isn't overwritten.
+          </Alert>
         )}
         {isViewOnly && commentsEnabled && (
           <Box sx={{ display: "flex", justifyContent: "flex-end", p: 1, borderBottom: "1px solid", borderColor: "divider" }}>
@@ -3154,21 +3381,12 @@ Date: ${date} · Mood: ____
           pendingDeleteAddressRef.current = null;
           pendingDeleteLocalOnlyRef.current = false;
           setConfirmOpen(false);
-          if (!wasLocalOnly) {
-            try {
-              await deleteEvent({
-                address,
-                relays,
-                reason: "User requested deletion",
-                eventIds: documents.get(address)?.versions.map((v) => v.event.id) ?? [],
-              });
-            } catch (err) {
-              console.error("Failed to publish deletion event:", err);
-              setToast({ open: true, message: "Failed to delete from relays", severity: "error" });
-            }
+          try {
+            await deleteDocument(address, { localOnly: wasLocalOnly });
+          } catch (err) {
+            console.error("Failed to publish deletion event:", err);
+            setToast({ open: true, message: "Failed to delete from relays", severity: "error" });
           }
-          removeDocument(address);
-          await trashLocalEvent(address).catch(() => { });
           navigate("/");
         }}
         onCancel={() => {
