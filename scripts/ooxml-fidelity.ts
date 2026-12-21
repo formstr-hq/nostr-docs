@@ -469,4 +469,50 @@ for (const fixture of fixtures) {
   );
 }
 
+{
+  console.log("\n== bookmarks and other markers between paragraphs ==");
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const body = [
+    '<w:bookmarkStart w:id="3" w:name="abstract"/>',
+    "<w:p><w:r><w:t>Abstract</w:t></w:r></w:p>",
+    '<w:bookmarkEnd w:id="3"/>',
+    "<w:p><w:r><w:t>Body text.</w:t></w:r></w:p>",
+    '<w:commentRangeStart w:id="5"/>',
+    '<w:tbl><w:tblPr><w:tblStyle w:val="Fancy"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>' +
+      "<w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+    '<w:bookmarkStart w:id="8" w:name="citations"/>',
+    "<w:p><w:r><w:t>Last line</w:t></w:r></w:p>",
+    '<w:bookmarkEnd w:id="8"/>',
+    '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>',
+  ];
+  const xml = `<w:document xmlns:w="${W}"><w:body>${body.join("")}</w:body></w:document>`;
+  const parsed = parseDocumentXml(xml);
+  const doc = ooxmlToRichDocument(parsed);
+  check(
+    "markers between paragraphs show no grey box",
+    parsed.blocks.every((block) => block.kind !== "raw") &&
+      !JSON.stringify(doc).includes('"ooxmlBlock"'),
+    JSON.stringify(parsed.blocks.map((block) => block.kind)),
+  );
+  check("markers come back exactly when nothing is edited", serializeDocumentXml(parseDocumentXml(xml)) === xml, serializeDocumentXml(parseDocumentXml(xml)));
+
+  const edit = (nodes: JSONContent[]): JSONContent[] =>
+    nodes.map((node) =>
+      node.type === "text"
+        ? { ...node, text: node.text === "Abstract" ? "Summary" : node.text === "Cell" ? "Cell edited" : node.text }
+        : { ...node, content: node.content ? edit(node.content) : undefined },
+    );
+  const editedParsed = parseDocumentXml(xml);
+  applyRichDocumentToOoxml(editedParsed, { type: "doc", content: edit(structuredClone(doc.content ?? [])) });
+  const edited = serializeDocumentXml(editedParsed);
+  const order = (...parts: string[]) => parts.every((part, i) => i === 0 || edited.indexOf(parts[i - 1]) < edited.indexOf(part));
+  check(
+    "an edited paragraph and table keep their markers in place",
+    edited.includes("Summary") &&
+      edited.includes("Cell edited") &&
+      order('w:name="abstract"', "Summary", '<w:bookmarkEnd w:id="3"/>', "Body text.", '<w:commentRangeStart w:id="5"/>', "Cell edited", 'w:name="citations"', "Last line", '<w:bookmarkEnd w:id="8"/>', "<w:sectPr"),
+    edited,
+  );
+}
+
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

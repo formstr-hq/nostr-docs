@@ -626,6 +626,7 @@ function writeTable(
       ? `<w:gridCol w:w="${Math.floor(9360 / columns)}"/>`.repeat(columns)
       : source?.tblGridXml,
     rows: written,
+    ...(source?.leadingXml ? { leadingXml: source.leadingXml } : {}),
     dirty: true,
   };
 }

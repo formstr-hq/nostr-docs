@@ -40,6 +40,8 @@ export interface OoxmlParagraph {
   /** Bookmarks in the paragraph, kept (around its text) when it is rewritten. */
   bookmarkStarts?: string;
   bookmarkEnds?: string;
+  /** Invisible body-level markers (bookmarks, comment ranges, …) just before it. */
+  leadingXml?: string;
   dirty: boolean;
 }
 
@@ -62,6 +64,8 @@ export interface OoxmlTable {
   tblPrXml?: string;
   tblGridXml?: string;
   rows: OoxmlTableRow[];
+  /** Invisible body-level markers (bookmarks, comment ranges, …) just before it. */
+  leadingXml?: string;
   dirty: boolean;
 }
 
@@ -93,7 +97,36 @@ export interface OoxmlDocument {
   blocks: OoxmlBlock[];
   /** Final body-level section properties, re-emitted after the blocks. */
   sectPrXml?: string;
+  /** Invisible markers after the last block, re-emitted before `sectPrXml`. */
+  tailXml?: string;
 }
+
+/**
+ * Body-level elements that mark a position or range and show nothing. Word
+ * draws none of them, so they never become blocks of their own: they travel
+ * with the next block and are written back in place.
+ */
+const BODY_MARKERS = new Set([
+  "bookmarkStart",
+  "bookmarkEnd",
+  "commentRangeStart",
+  "commentRangeEnd",
+  "permStart",
+  "permEnd",
+  "proofErr",
+  "moveFromRangeStart",
+  "moveFromRangeEnd",
+  "moveToRangeStart",
+  "moveToRangeEnd",
+  "customXmlInsRangeStart",
+  "customXmlInsRangeEnd",
+  "customXmlDelRangeStart",
+  "customXmlDelRangeEnd",
+  "customXmlMoveFromRangeStart",
+  "customXmlMoveFromRangeEnd",
+  "customXmlMoveToRangeStart",
+  "customXmlMoveToRangeEnd",
+]);
 
 const R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
@@ -335,6 +368,8 @@ export function parseDocumentXml(
 
   const blocks: OoxmlBlock[] = [];
   let sectPrXml: string | undefined;
+  // Markers waiting for the block they come before.
+  let markers = "";
   for (let i = 0; i < body.childNodes.length; i += 1) {
     const node = body.childNodes.item(i);
     if (!node || !isElement(node)) continue;
@@ -342,24 +377,31 @@ export function parseDocumentXml(
       sectPrXml = outerXml(node);
       continue;
     }
+    if (node.localName && BODY_MARKERS.has(node.localName)) {
+      markers += outerXml(node);
+      continue;
+    }
+    const leading = markers ? { leadingXml: markers } : {};
+    markers = "";
     if (node.localName === "p") {
       const paragraph = parseParagraph(node, links);
       if (paragraph) {
-        blocks.push(paragraph);
+        blocks.push({ ...paragraph, ...leading });
         continue;
       }
     }
     if (node.localName === "tbl") {
       const table = parseTable(node, links);
       if (table) {
-        blocks.push(table);
+        blocks.push({ ...table, ...leading });
         continue;
       }
     }
-    blocks.push({ kind: "raw", xml: outerXml(node) });
+    // A raw block is written back from its XML alone, so its markers go in it.
+    blocks.push({ kind: "raw", xml: (leading.leadingXml ?? "") + outerXml(node) });
   }
 
-  return { doc, body, blocks, sectPrXml };
+  return { doc, body, blocks, sectPrXml, ...(markers ? { tailXml: markers } : {}) };
 }
 
 function appendText(doc: Document, run: Element, text: string): void {
@@ -405,6 +447,7 @@ function appendParagraph(
   body: Element,
   paragraph: OoxmlParagraph,
 ): void {
+  if (paragraph.leadingXml) appendRaw(doc, body, paragraph.leadingXml);
   if (!paragraph.dirty) {
     appendRaw(doc, body, paragraph.originalXml);
     return;
@@ -447,6 +490,7 @@ function appendParagraph(
 }
 
 function appendTable(doc: Document, body: Element, table: OoxmlTable): void {
+  if (table.leadingXml) appendRaw(doc, body, table.leadingXml);
   if (!table.dirty) {
     appendRaw(doc, body, table.originalXml);
     return;
@@ -491,7 +535,7 @@ function appendTable(doc: Document, body: Element, table: OoxmlTable): void {
 
 /** Serialize the body back into the original document root. */
 export function serializeDocumentXml(parsed: OoxmlDocument): string {
-  const { doc, body, blocks, sectPrXml } = parsed;
+  const { doc, body, blocks, sectPrXml, tailXml } = parsed;
   while (body.firstChild) body.removeChild(body.firstChild);
 
   for (const block of blocks) {
@@ -505,6 +549,7 @@ export function serializeDocumentXml(parsed: OoxmlDocument): string {
       appendParagraph(doc, body, block);
     }
   }
+  if (tailXml) appendRaw(doc, body, tailXml);
   if (sectPrXml) appendRaw(doc, body, sectPrXml);
 
   return serializeXml(doc);
