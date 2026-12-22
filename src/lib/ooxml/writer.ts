@@ -7,8 +7,17 @@ import {
   type OoxmlRun,
   type OoxmlTable,
 } from "./body";
-import { headingLevel, paragraphNode } from "./rich";
+import { OOXML_MARKS_VERSION, headingLevel, paragraphNode } from "./rich";
 import { alignBlocks } from "./align";
+import { backgroundXml, runFormatOf, verticalAlignXml, type VerticalAlign } from "./runFormat";
+
+/**
+ * Whether the page being written shows underline, strike, highlight and
+ * super/subscript as marks (imported with OOXML_MARKS_VERSION 2), so a mark
+ * taken away takes the property away. Set for the length of one
+ * applyRichDocumentToOoxml call.
+ */
+let exactMarks = false;
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -44,6 +53,17 @@ function fontFamilyFromNode(node: JSONContent): string | undefined {
     ?.split(",")[0]
     .trim()
     .replace(/^["']|["']$/g, "");
+}
+
+/** Highlight or shading on the text, as "#RRGGBB". */
+function backgroundFromNode(node: JSONContent): string | undefined {
+  const match = textStyleAttr(node, "backgroundColor")?.match(/^#?([0-9a-f]{6})$/i);
+  return match ? `#${match[1].toUpperCase()}` : undefined;
+}
+
+function verticalAlignFromNode(node: JSONContent): VerticalAlign | undefined {
+  const value = textStyleAttr(node, "verticalAlign");
+  return value === "super" || value === "sub" ? value : undefined;
 }
 
 function isBold(node: JSONContent): boolean {
@@ -109,6 +129,9 @@ type RunFormat = {
   halfPoints?: number;
   underline?: boolean;
   strike?: boolean;
+  /** Highlight or shading, "#RRGGBB". */
+  background?: string;
+  verticalAlign?: VerticalAlign;
   /** New link text: Word's usual blue and underline. */
   newLink?: boolean;
 };
@@ -122,8 +145,22 @@ function runProperties(
   fallback: string | undefined,
   format: RunFormat,
 ): string | undefined {
-  const { bold, italic, color, fontFamily, halfPoints, underline, strike, newLink } = format;
+  const { bold, italic, color, fontFamily, halfPoints, underline, strike, background, verticalAlign, newLink } = format;
   const replaced = new Set(["b", "i", "color"]);
+  const original = runFormatOf(fallback);
+  if (exactMarks) {
+    // The editor showed these: what it says now is what the run gets. A
+    // property left as it was keeps its exact original form (double
+    // underline, a shading pattern, …), and an explicit "off" stays off.
+    if (!underline && original.underline) replaced.add("u");
+    if (!strike && original.strike) replaced.add("strike").add("dstrike");
+    if ((background ?? "").toUpperCase() !== (original.background ?? "")) replaced.add("highlight").add("shd");
+    if (verticalAlign !== original.verticalAlign) replaced.add("vertAlign");
+  } else {
+    // A page imported before these were shown: only what was added is written.
+    if (background && background.toUpperCase() !== original.background) replaced.add("highlight").add("shd");
+    if (verticalAlign && verticalAlign !== original.verticalAlign) replaced.add("vertAlign");
+  }
   if (fontFamily) replaced.add("rFonts");
   if (halfPoints) {
     replaced.add("sz");
@@ -146,7 +183,9 @@ function runProperties(
   }
   const has = (name: string) => kept.some((element) => localName(element) === name);
   if ((underline || newLink) && !has("u")) kept.push('<w:u w:val="single"/>');
-  if (strike && !has("strike")) kept.push("<w:strike/>");
+  if (strike && !has("strike") && !has("dstrike")) kept.push("<w:strike/>");
+  if (background && replaced.has("highlight")) kept.push(backgroundXml(background));
+  if (verticalAlign && replaced.has("vertAlign")) kept.push(verticalAlignXml(verticalAlign));
   if (newLink && !color) kept.push('<w:color w:val="0563C1"/>');
   const rank = (element: string) => {
     const index = RPR_ORDER.indexOf(localName(element));
@@ -246,6 +285,8 @@ function inlineRuns(
           halfPoints: halfPointsFromNode(piece),
           underline: hasMark(piece, "underline"),
           strike: hasMark(piece, "strike"),
+          background: backgroundFromNode(piece),
+          verticalAlign: verticalAlignFromNode(piece),
           newLink: !!href && !keptLink,
         }),
       });
@@ -398,6 +439,8 @@ function paragraphPrint(node: JSONContent, list: boolean, quote = false, endsSec
       colorFromNode(piece) && `c:${colorFromNode(piece)}`,
       fontFamilyFromNode(piece) && `f:${fontFamilyFromNode(piece)}`,
       halfPointsFromNode(piece) && `z:${halfPointsFromNode(piece)}`,
+      backgroundFromNode(piece) && `bg:${backgroundFromNode(piece)}`,
+      verticalAlignFromNode(piece) && `va:${verticalAlignFromNode(piece)}`,
     ]
       .filter(Boolean)
       .join(",");
@@ -432,7 +475,8 @@ const endsSection = (paragraph: OoxmlParagraph) => !!paragraph.pPrXml?.includes(
 
 /** Numbered paragraphs inside a table cell are shown as plain ones, so there `inCell` ignores the numbering. */
 function sourceParagraphPrint(paragraph: OoxmlParagraph, inCell = false): string {
-  return paragraphPrint(paragraphNode(paragraph), !inCell && !!paragraph.numbered, false, endsSection(paragraph));
+  // A page imported before the newer marks is compared as it was shown then.
+  return paragraphPrint(paragraphNode(paragraph, !exactMarks), !inCell && !!paragraph.numbered, false, endsSection(paragraph));
 }
 
 const cellBlocks = (cell: JSONContent) =>
@@ -663,6 +707,15 @@ export function applyRichDocumentToOoxml(
   parsed: OoxmlDocument,
   rich: JSONContent,
 ): void {
+  exactMarks = Number(rich.attrs?.ooxmlMarks) >= OOXML_MARKS_VERSION;
+  try {
+    applyBlocks(parsed, rich);
+  } finally {
+    exactMarks = false;
+  }
+}
+
+function applyBlocks(parsed: OoxmlDocument, rich: JSONContent): void {
   const source = parsed.blocks.filter(
     (block): block is OoxmlParagraph | OoxmlTable =>
       block.kind === "paragraph" || block.kind === "table",

@@ -6,6 +6,7 @@ import type {
   OoxmlTable,
 } from "./body";
 import { HORIZONTAL_LINE, isHorizontalLine } from "./rule";
+import { runFormatOf } from "./runFormat";
 
 export function headingLevel(styleId: string | undefined): number | null {
   if (!styleId) return null;
@@ -16,13 +17,26 @@ export function headingLevel(styleId: string | undefined): number | null {
   return match ? Number(match[1]) : null;
 }
 
-function marksForRun(run: OoxmlRun): JSONContent["marks"] | undefined {
+/**
+ * Which character formatting the import shows as marks. Version 2 adds
+ * underline, strike, highlight/shading and super/subscript; a page imported
+ * earlier (no `ooxmlMarks` on its doc) was made with version 1.
+ */
+export const OOXML_MARKS_VERSION = 2;
+
+function marksForRun(run: OoxmlRun, legacy = false): JSONContent["marks"] | undefined {
   const marks: NonNullable<JSONContent["marks"]> = [];
+  const format = legacy ? null : runFormatOf(run.rPrXml);
   if (run.bold) marks.push({ type: "bold" });
   if (run.italic) marks.push({ type: "italic" });
-  if (run.color) {
-    marks.push({ type: "textStyle", attrs: { color: `#${run.color}` } });
-  }
+  if (format?.underline) marks.push({ type: "underline" });
+  if (format?.strike) marks.push({ type: "strike" });
+  const style = {
+    ...(run.color ? { color: `#${run.color}` } : {}),
+    ...(format?.background ? { backgroundColor: format.background } : {}),
+    ...(format?.verticalAlign ? { verticalAlign: format.verticalAlign } : {}),
+  };
+  if (Object.keys(style).length > 0) marks.push({ type: "textStyle", attrs: style });
   if (run.href) marks.push({ type: "link", attrs: { href: run.href } });
   return marks.length > 0 ? marks : undefined;
 }
@@ -43,7 +57,7 @@ function inlineObject(run: OoxmlRun): JSONContent {
   };
 }
 
-function textFromRuns(runs: OoxmlRun[]): JSONContent[] {
+function textFromRuns(runs: OoxmlRun[], legacy = false): JSONContent[] {
   return runs
     .filter((run) => run.text.length > 0)
     .map((run) =>
@@ -52,7 +66,7 @@ function textFromRuns(runs: OoxmlRun[]): JSONContent[] {
         : {
             type: "text" as const,
             text: run.text,
-            ...(marksForRun(run) ? { marks: marksForRun(run) } : {}),
+            ...(marksForRun(run, legacy) ? { marks: marksForRun(run, legacy) } : {}),
           },
     );
 }
@@ -108,9 +122,10 @@ export function paragraphAlign(pPrXml: string | undefined): string | null {
   return null;
 }
 
-export function paragraphNode(paragraph: OoxmlParagraph): JSONContent {
+/** `legacy`: as a page imported before OOXML_MARKS_VERSION 2 shows it. */
+export function paragraphNode(paragraph: OoxmlParagraph, legacy = false): JSONContent {
   const level = headingLevel(paragraph.styleId);
-  const content = textFromRuns(paragraph.runs);
+  const content = textFromRuns(paragraph.runs, legacy);
   const textAlign = paragraphAlign(paragraph.pPrXml);
   const attrs = { ...(level ? { level } : {}), ...(textAlign ? { textAlign } : {}) };
   return {
@@ -136,7 +151,7 @@ function tableNode(table: OoxmlTable): JSONContent {
     content: table.rows.map((row) => ({
       type: "tableRow",
       content: row.cells.map((cell) => {
-        const content = cell.paragraphs.map(paragraphNode);
+        const content = cell.paragraphs.map((paragraph) => paragraphNode(paragraph));
         return {
           type: "tableCell",
           ...(cell.colspan ? { attrs: { colspan: cell.colspan } } : {}),
@@ -281,6 +296,7 @@ export function ooxmlToRichDocument(
   numberNotes(content, options.noteText);
   return {
     type: "doc",
+    attrs: { ooxmlMarks: OOXML_MARKS_VERSION },
     content: content.length > 0 ? content : [{ type: "paragraph" }],
   };
 }

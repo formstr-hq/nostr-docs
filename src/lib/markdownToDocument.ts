@@ -1,7 +1,8 @@
 import { generateJSON } from "@tiptap/html";
 import type { JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { TextStyle, FontSize } from "@tiptap/extension-text-style";
+import { TextStyle, FontSize, BackgroundColor } from "@tiptap/extension-text-style";
+import { OoxmlDocAttrs, VerticalAlign } from "../components/editor/extensions/WordFormatting";
 import { FontFamily } from "@tiptap/extension-font-family";
 import Link from "@tiptap/extension-link";
 import { Table } from "@tiptap/extension-table";
@@ -36,6 +37,9 @@ const documentExtensions = [
   StarterKit,
   TextStyle,
   MarkdownColor,
+  BackgroundColor,
+  VerticalAlign,
+  OoxmlDocAttrs,
   FontFamily,
   FontSize,
   Link.configure({ openOnClick: false }),

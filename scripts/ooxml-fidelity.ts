@@ -762,4 +762,102 @@ for (const fixture of fixtures) {
   check("and so does an edited one", out.startsWith('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<w:document') && out.includes("Hello"), out);
 }
 
+{
+  console.log("\n== underline, strike, highlight, super/subscript ==");
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const run = (rPr: string, text: string) =>
+    `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ""}<w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const body = [
+    "<w:p>" +
+      run('<w:u w:val="double"/>', "under") +
+      run("<w:strike/>", " struck") +
+      run('<w:highlight w:val="yellow"/>', " marked") +
+      run('<w:shd w:val="clear" w:color="auto" w:fill="DDEEFF"/>', " shaded") +
+      run('<w:vertAlign w:val="superscript"/>', "2") +
+      run('<w:vertAlign w:val="subscript"/>', "x") +
+      run("", " plain.") +
+      "</w:p>",
+    `<w:p>${run('<w:u w:val="single"/>', "Second ")}${run("", "line")}</w:p>`,
+  ];
+  const xml = `<w:document xmlns:w="${W}"><w:body>${body.join("")}</w:body></w:document>`;
+  const doc = ooxmlToRichDocument(parseDocumentXml(xml));
+  const style = (index: number) =>
+    (doc.content?.[0]?.content?.[index]?.marks ?? [])
+      .map((mark) => (mark.type === "textStyle" ? JSON.stringify(mark.attrs) : mark.type))
+      .join(",");
+  check(
+    "Word's character formatting shows as marks",
+    doc.attrs?.ooxmlMarks === 2 &&
+      style(0) === "underline" &&
+      style(1) === "strike" &&
+      style(2) === '{"backgroundColor":"#FFFF00"}' &&
+      style(3) === '{"backgroundColor":"#DDEEFF"}' &&
+      style(4) === '{"verticalAlign":"super"}' &&
+      style(5) === '{"verticalAlign":"sub"}' &&
+      style(6) === "",
+    [0, 1, 2, 3, 4, 5, 6].map(style).join(" | "),
+  );
+  const save = (content: JSONContent[], attrs?: Record<string, unknown>) => {
+    const parsed = parseDocumentXml(xml);
+    applyRichDocumentToOoxml(parsed, { type: "doc", ...(attrs ? { attrs } : {}), content });
+    return serializeDocumentXml(parsed);
+  };
+  check("an untouched page saves exactly", save(structuredClone(doc.content ?? []), doc.attrs) === xml, save(structuredClone(doc.content ?? []), doc.attrs));
+
+  // Take the underline and highlight away, recolour the shading, add one.
+  const edited = structuredClone(doc.content ?? []);
+  const line = edited[0].content!;
+  line[0].marks = [];
+  line[2].marks = [];
+  line[3].marks = [{ type: "textStyle", attrs: { backgroundColor: "#00ff00" } }];
+  line[6].marks = [{ type: "textStyle", attrs: { backgroundColor: "#123456" } }];
+  edited[1].content![1] = { type: "text", text: "line, edited" };
+  const out = save(edited, doc.attrs);
+  check(
+    "taking a format away in the editor takes it away in Word",
+    out.includes("<w:r><w:t>under</w:t></w:r>") &&
+      out.includes('<w:r><w:t xml:space="preserve"> marked</w:t></w:r>') &&
+      out.includes('<w:highlight w:val="green"/></w:rPr><w:t xml:space="preserve"> shaded') &&
+      out.includes('<w:shd w:val="clear" w:color="auto" w:fill="123456"/></w:rPr><w:t xml:space="preserve"> plain.') &&
+      out.includes("<w:strike/>") &&
+      out.includes('<w:vertAlign w:val="superscript"/>') &&
+      out.includes('<w:u w:val="single"/></w:rPr><w:t xml:space="preserve">Second </w:t>'),
+    out,
+  );
+
+  // A style's strike switched off on the run stays off through an edit.
+  {
+    const offXml = `<w:document xmlns:w="${W}"><w:body><w:p>${run('<w:rStyle w:val="Struck"/><w:strike w:val="0"/>', "Not struck")}</w:p></w:body></w:document>`;
+    const parsed = parseDocumentXml(offXml);
+    const offDoc = ooxmlToRichDocument(parsed);
+    offDoc.content![0].content![0] = { ...offDoc.content![0].content![0], text: "Not struck, edited" };
+    applyRichDocumentToOoxml(parsed, offDoc);
+    const offOut = serializeDocumentXml(parsed);
+    check("an explicit strike-off is kept when editing", offOut.includes('<w:strike w:val="0"/>') && offOut.includes("edited"), offOut);
+  }
+
+  // A page imported before these were shown has none of the marks.
+  const strip = (nodes: JSONContent[]): JSONContent[] =>
+    nodes.map((node) =>
+      node.type === "text"
+        ? { ...node, marks: node.marks?.filter((mark) => ["bold", "italic", "link"].includes(mark.type)) }
+        : { ...node, content: node.content ? strip(node.content) : undefined },
+    );
+  const old = strip(structuredClone(doc.content ?? []));
+  check("an older page still saves exactly when untouched", save(structuredClone(old)) === xml);
+  const oldEdited = structuredClone(old);
+  oldEdited[0].content![6] = { type: "text", text: " plain, edited." };
+  const oldOut = save(oldEdited);
+  check(
+    "and editing it keeps formatting it never showed",
+    oldOut.includes('<w:u w:val="double"/>') &&
+      oldOut.includes("<w:strike/>") &&
+      oldOut.includes('<w:highlight w:val="yellow"/>') &&
+      oldOut.includes('w:fill="DDEEFF"') &&
+      oldOut.includes('<w:vertAlign w:val="subscript"/>') &&
+      oldOut.includes("plain, edited."),
+    oldOut,
+  );
+}
+
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

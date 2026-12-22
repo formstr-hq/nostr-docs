@@ -62,7 +62,8 @@ import {
 } from "@tiptap/pm/model";
 import { closeHistory } from "@tiptap/pm/history";
 import StarterKit from "@tiptap/starter-kit";
-import { TextStyle, FontSize, LineHeight } from "@tiptap/extension-text-style";
+import { TextStyle, FontSize, LineHeight, BackgroundColor } from "@tiptap/extension-text-style";
+import { OoxmlDocAttrs, VerticalAlign } from "./extensions/WordFormatting";
 import { FontFamily } from "@tiptap/extension-font-family";
 import TextAlign from "@tiptap/extension-text-align";
 import { Markdown } from "tiptap-markdown";
@@ -1195,6 +1196,10 @@ Date: ${date} · Mood: ____
       FontSize,
       LineHeight,
       MarkdownColor,
+      // Word highlight/shading and super/subscript, shown on imported text.
+      BackgroundColor,
+      VerticalAlign,
+      OoxmlDocAttrs,
       TextAlign.configure({ types: ["heading", "paragraph"] }),
       // html: true so <encrypted-file> tags round-trip through markdown storage.
       // transformPastedText: plain-text clipboard content (no text/html, e.g.

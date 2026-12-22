@@ -210,7 +210,13 @@ function textStyleCss(attrs: Record<string, unknown> | undefined): string {
   const color = safe(attrs?.color);
   const fontFamily = safe(attrs?.fontFamily);
   const fontSize = safe(attrs?.fontSize);
+  const background = safe(attrs?.backgroundColor);
+  const verticalAlign = safe(attrs?.verticalAlign);
   if (color) declarations.push(`color: ${color}`);
+  if (background) declarations.push(`background-color: ${background}`);
+  if (verticalAlign === "super" || verticalAlign === "sub") {
+    declarations.push(`vertical-align: ${verticalAlign}`, "font-size: 0.67em");
+  }
   if (fontFamily) declarations.push(`font-family: ${fontFamily}`);
   if (fontSize) declarations.push(`font-size: ${fontSize}`);
   return declarations.join("; ");
@@ -226,6 +232,9 @@ function inlineToMarkdown(node: JSONContent): string {
           break;
         case "italic":
           text = `*${text}*`;
+          break;
+        case "underline":
+          text = `<u>${text}</u>`;
           break;
         case "strike":
           text = `~~${text}~~`;
