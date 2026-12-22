@@ -693,4 +693,52 @@ for (const fixture of fixtures) {
   );
 }
 
+{
+  console.log("\n== first-page and even-page headers Word doesn't show ==");
+  // letterhead.docx with a first-page and an even-page header added, both
+  // switched off (no titlePg, no evenAndOddHeaders): Word keeps them hidden.
+  const pkg = await DocxPackage.load(readFileSync(join(fixtureDir, "letterhead.docx")));
+  const hidden = '<w:headerReference w:type="first" r:id="rId6"/><w:footerReference w:type="even" r:id="rId7"/>';
+  const xml = (await pkg.text("word/document.xml")).replace(
+    '<w:footerReference w:type="default" r:id="rId7"/>',
+    `<w:footerReference w:type="default" r:id="rId7"/>${hidden}`,
+  );
+  pkg.setText("word/document.xml", xml);
+  const bands = await importHeaderFooters(pkg);
+  const forExport = bands.map((band) => ({
+    kind: band.kind,
+    variant: band.variant,
+    content: band.content,
+    source: { partName: band.partName, fingerprint: band.fingerprint },
+  }));
+  check(
+    "hidden variants are not shown",
+    bands.every((band) => band.variant === "default"),
+    bands.map((band) => `${band.kind}/${band.variant}`).join(" "),
+  );
+  const untouched = await pkg.clone();
+  const untouchedDoc = parseDocumentXml(xml);
+  await writeBandsToPackage(untouched, untouchedDoc, forExport, loadDataUrlImage);
+  check("they stay in the file when nothing is edited", serializeDocumentXml(untouchedDoc).includes(hidden));
+
+  const edited = await pkg.clone();
+  const editedDoc = parseDocumentXml(xml);
+  const header = forExport.find((band) => band.kind === "header")!;
+  const withEdit = {
+    ...header,
+    content: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "New letterhead" }] }] },
+  };
+  await writeBandsToPackage(edited, editedDoc, [withEdit, ...forExport.filter((band) => band !== header)], loadDataUrlImage);
+  const out = serializeDocumentXml(editedDoc);
+  check(
+    "and when the shown header is edited",
+    out.includes(hidden) &&
+      !/w:titlePg/.test(out) &&
+      // Still off: absent, or w:val="false".
+      !/<w:evenAndOddHeaders(?![^>]*w:val="(0|false|off)")/.test(await edited.text("word/settings.xml")) &&
+      (await edited.text("word/header1.xml")).includes("New letterhead"),
+    out.slice(out.indexOf("<w:sectPr")),
+  );
+}
+
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

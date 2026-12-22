@@ -612,7 +612,9 @@ interface WriteState {
  * Write one section's own bands into the package and its sectPr: untouched
  * bands keep their part, edited ones are rewritten, new ones get a part and
  * reference; references the section no longer has are dropped (so Word
- * links them to the previous section); titlePg follows `hasFirst`.
+ * links them to the previous section); titlePg follows `hasFirst`. A first-
+ * page or even-page header Word doesn't show (titlePg / evenAndOddHeaders
+ * off) was never in the editor: as in Word, it stays in the file, hidden.
  */
 async function writeSectionBands(
   pkg: DocxPackage,
@@ -620,6 +622,7 @@ async function writeSectionBands(
   sectPrXml: string,
   bands: BandForExport[],
   hasFirst: boolean,
+  hasEven: boolean,
 ): Promise<string> {
   const sectDoc = parseXml(sectPrXml);
   const sectPr = sectDoc.documentElement;
@@ -711,7 +714,8 @@ async function writeSectionBands(
   for (const kind of ["header", "footer"] as const) {
     for (const ref of refsOf(kind)) {
       const variant = (wAttr(ref, "type") ?? "default") as BandVariant;
-      if (!bands.some((band) => band.kind === kind && band.variant === variant)) {
+      const hidden = (variant === "first" && !hasFirst) || (variant === "even" && !hasEven);
+      if (!hidden && !bands.some((band) => band.kind === kind && band.variant === variant)) {
         sectPr.removeChild(ref);
       }
     }
@@ -822,6 +826,7 @@ export async function writeSectionsToPackage(
     loadImage: options.loadImage,
   };
   const sectionOf = (band: BandForExport) => band.section ?? 0;
+  const hasEven = options.bands.some((band) => band.variant === "even");
   const slots = sectionSlots(parsed);
   for (const [section, slot] of slots.entries()) {
     let xml = slot.get();
@@ -838,9 +843,9 @@ export async function writeSectionsToPackage(
     };
     const hasFirst = [...shows("header"), ...shows("footer")].some((band) => band.variant === "first");
     const own = options.bands.filter((band) => sectionOf(band) === section);
-    slot.set(await writeSectionBands(pkg, state, xml, own, hasFirst));
+    slot.set(await writeSectionBands(pkg, state, xml, own, hasFirst, hasEven));
   }
-  await setEvenAndOddHeaders(pkg, options.bands.some((band) => band.variant === "even"));
+  await setEvenAndOddHeaders(pkg, hasEven);
   if (state.relsChanged && state.relsDoc) {
     pkg.setText("word/_rels/document.xml.rels", serializeXml(state.relsDoc));
   }
