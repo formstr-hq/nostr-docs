@@ -649,4 +649,48 @@ for (const fixture of fixtures) {
   );
 }
 
+{
+  console.log("\n== footnotes ==");
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const ref = (kind: string, id: number, extra = "") =>
+    `<w:r><w:rPr><w:rStyle w:val="${kind === "footnote" ? "FootnoteReference" : "EndnoteReference"}"/></w:rPr><w:${kind}Reference w:id="${id}"${extra}/></w:r>`;
+  const body = [
+    `<w:p><w:r><w:t xml:space="preserve">Shipped </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>three releases</w:t></w:r>${ref("footnote", 1)}<w:r><w:t xml:space="preserve"> and more.</w:t></w:r></w:p>`,
+    `<w:p><w:r><w:t>Second</w:t></w:r>${ref("footnote", 2)}${ref("endnote", 5)}${ref("footnote", 3, ' w:customMarkFollows="1"')}<w:r><w:t>*</w:t></w:r></w:p>`,
+  ];
+  const xml = `<w:document xmlns:w="${W}"><w:body>${body.join("")}</w:body></w:document>`;
+  const parsed = parseDocumentXml(xml);
+  const notes = new Map([["footnote:1", "Figures are unaudited."], ["endnote:5", "Source: survey."]]);
+  const doc = ooxmlToRichDocument(parsed, { noteText: (kind, id) => notes.get(`${kind}:${id}`) ?? "" });
+  const inline = (index: number) => (doc.content?.[index]?.content ?? []).filter((node) => node.type === "ooxmlInline");
+  check(
+    "a paragraph with a footnote stays editable text",
+    parsed.blocks.every((block) => block.kind === "paragraph") &&
+      doc.content?.[0]?.content?.map((node) => node.text ?? "·").join("") === "Shipped three releases· and more.",
+    JSON.stringify(doc.content?.[0]),
+  );
+  check(
+    "notes are numbered as Word numbers them, with their text",
+    inline(0)[0]?.attrs?.mark === "1" &&
+      inline(0)[0]?.attrs?.note === "Figures are unaudited." &&
+      inline(1).map((node) => node.attrs?.mark).join(",") === "2,i," &&
+      inline(1)[1]?.attrs?.note === "Source: survey.",
+    JSON.stringify([inline(0), inline(1)].flat().map((node) => node.attrs)),
+  );
+  check("a footnote paragraph comes back exactly when nothing is edited", serializeDocumentXml(parseDocumentXml(xml)) === xml);
+
+  const editedParsed = parseDocumentXml(xml);
+  const edited = structuredClone(doc.content ?? []);
+  const last = edited[0].content!.at(-1)!;
+  last.text = " and much more.";
+  applyRichDocumentToOoxml(editedParsed, { type: "doc", content: edited });
+  const out = serializeDocumentXml(editedParsed);
+  check(
+    "an edited paragraph keeps its footnote reference where it was",
+    out.includes(`<w:t>three releases</w:t></w:r>${ref("footnote", 1)}<w:r><w:t xml:space="preserve"> and much more.</w:t>`) &&
+      out.includes(body[1]),
+    out,
+  );
+}
+
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

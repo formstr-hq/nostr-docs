@@ -546,3 +546,10 @@
   outline-offset: 2px;
 }
 
+
+/* A Word footnote/endnote reference: its number, the note on hover. */
+.ooxml-note-ref {
+  cursor: help;
+  /* Raised like Word's, without pushing its line down. */
+  line-height: 0;
+}

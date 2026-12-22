@@ -76,6 +76,7 @@ import { TableCell } from "@tiptap/extension-table-cell";
 import { Columns, Column } from "./extensions/Columns";
 import { MarkdownColor } from "./extensions/MarkdownColor";
 import { OoxmlBlock } from "./extensions/OoxmlBlock";
+import { OoxmlInline } from "./extensions/OoxmlInline";
 import { OoxmlImage } from "./extensions/OoxmlImage";
 import { Page } from "./extensions/Page";
 import { unwrapPages, wrapInPages } from "./pageSheets";
@@ -1220,6 +1221,7 @@ Date: ${date} · Mood: ____
       Columns,
       Column,
       OoxmlBlock,
+      OoxmlInline,
       OoxmlImage,
       Page,
       PageHeaderFooter,

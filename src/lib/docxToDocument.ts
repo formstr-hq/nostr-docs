@@ -7,6 +7,7 @@ import { DocxPackage } from "./ooxml/package";
 import { parseDocumentXml, serializeDocumentXml } from "./ooxml/body";
 import { resolveImageBlocks } from "./ooxml/images";
 import { ooxmlToRichDocument } from "./ooxml/rich";
+import { readNoteTexts } from "./ooxml/notes";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
 import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
 import {
@@ -84,8 +85,10 @@ export async function docxToRichDocument(
     const previous = sectionLayout(sectionLayouts[0], setups, index - 1);
     setups.push(setupDiff(previous, sectionLayouts[index]));
   }
+  const notes = await readNoteTexts(pkg);
   const body = ooxmlToRichDocument(parsed, {
     sectionBreak: (index) => ({ ...(setups[index] ?? {}) }),
+    noteText: (kind, id) => notes.get(`${kind}:${id}`) ?? "",
   });
   // Headers/footers (every variant Word shows) are document content: band
   // nodes carrying their source part, so untouched ones export unchanged.

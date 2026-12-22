@@ -248,6 +248,11 @@ function inlineToMarkdown(node: JSONContent): string {
     return text;
   }
   if (node.type === "hardBreak") return "  \n";
+  if (node.type === "ooxmlInline") {
+    // A note number: digits or roman numerals only, never markup.
+    const mark = String(node.attrs?.mark ?? "").replace(/[^0-9a-z]/gi, "");
+    return mark ? `<sup>${mark}</sup>` : "";
+  }
   return (node.content ?? []).map(inlineToMarkdown).join("");
 }
 

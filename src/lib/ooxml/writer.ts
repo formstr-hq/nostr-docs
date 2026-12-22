@@ -1,10 +1,11 @@
 import type { JSONContent } from "@tiptap/core";
-import type {
-  OoxmlBlock,
-  OoxmlDocument,
-  OoxmlParagraph,
-  OoxmlRun,
-  OoxmlTable,
+import {
+  INLINE_OBJECT,
+  type OoxmlBlock,
+  type OoxmlDocument,
+  type OoxmlParagraph,
+  type OoxmlRun,
+  type OoxmlTable,
 } from "./body";
 import { headingLevel, paragraphNode } from "./rich";
 import { alignBlocks } from "./align";
@@ -196,6 +197,8 @@ function textPieces(content: JSONContent[] | undefined): JSONContent[] {
   const visit = (node: JSONContent) => {
     if (node.type === "text") pieces.push(node);
     else if (node.type === "hardBreak") pieces.push({ type: "text", text: "\n", marks: node.marks });
+    // Kept as Word wrote it; one character, as in the parsed paragraph.
+    else if (node.type === "ooxmlInline") pieces.push({ ...node, text: INLINE_OBJECT });
     else if (node.type === "encryptedFile") {
       pieces.push({ type: "text", text: `[${String(node.attrs?.filename || "attachment")}]` });
     } else for (const child of node.content ?? []) visit(child);
@@ -215,6 +218,11 @@ function inlineRuns(
   let offset = 0;
   for (const piece of pieces) {
     const text = piece.text ?? "";
+    if (piece.type === "ooxmlInline") {
+      if (piece.attrs?.xml) runs.push({ text, rawXml: String(piece.attrs.xml) });
+      offset += text.length;
+      continue;
+    }
     for (let start = 0; start < text.length; ) {
       const origin = runOf(offset + start);
       let end = start + 1;

@@ -27,14 +27,74 @@ function marksForRun(run: OoxmlRun): JSONContent["marks"] | undefined {
   return marks.length > 0 ? marks : undefined;
 }
 
+/** An inline object kept as Word wrote it (a footnote or endnote reference). */
+function inlineObject(run: OoxmlRun): JSONContent {
+  const xml = run.rawXml ?? "";
+  const reference = /<w:(footnote|endnote)Reference\b([^>]*)>/.exec(xml);
+  return {
+    type: "ooxmlInline",
+    attrs: {
+      xml,
+      kind: reference?.[1] ?? "object",
+      noteId: /\bw:id="(-?\d+)"/.exec(reference?.[2] ?? "")?.[1] ?? null,
+    },
+  };
+}
+
 function textFromRuns(runs: OoxmlRun[]): JSONContent[] {
   return runs
     .filter((run) => run.text.length > 0)
-    .map((run) => ({
-      type: "text" as const,
-      text: run.text,
-      ...(marksForRun(run) ? { marks: marksForRun(run) } : {}),
-    }));
+    .map((run) =>
+      run.rawXml
+        ? inlineObject(run)
+        : {
+            type: "text" as const,
+            text: run.text,
+            ...(marksForRun(run) ? { marks: marksForRun(run) } : {}),
+          },
+    );
+}
+
+/** Word's default note numbers: 1, 2, 3 for footnotes; i, ii, iii for endnotes. */
+function noteMark(kind: string, number: number): string {
+  if (kind !== "endnote") return String(number);
+  const numerals: [number, string][] = [
+    [1000, "m"], [900, "cm"], [500, "d"], [400, "cd"], [100, "c"], [90, "xc"],
+    [50, "l"], [40, "xl"], [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"],
+  ];
+  let rest = number;
+  let mark = "";
+  for (const [value, numeral] of numerals) {
+    while (rest >= value) {
+      mark += numeral;
+      rest -= value;
+    }
+  }
+  return mark;
+}
+
+/**
+ * Number the note references in reading order, as Word does, and attach each
+ * note's text (shown on hover). A reference with its own mark (customMarkFollows)
+ * takes no number.
+ */
+function numberNotes(
+  nodes: JSONContent[] | undefined,
+  noteText: ((kind: string, id: string) => string) | undefined,
+  counters: Record<string, number> = {},
+): void {
+  for (const node of nodes ?? []) {
+    if (node.type === "ooxmlInline" && (node.attrs?.kind === "footnote" || node.attrs?.kind === "endnote")) {
+      const kind = String(node.attrs.kind);
+      const custom = /\bw:customMarkFollows="(1|true|on)"/.test(String(node.attrs.xml));
+      if (!custom) counters[kind] = (counters[kind] ?? 0) + 1;
+      node.attrs.mark = custom ? "" : noteMark(kind, counters[kind]);
+      const id = node.attrs.noteId;
+      const text = id != null && noteText ? noteText(kind, String(id)).trim() : "";
+      if (text) node.attrs.note = text;
+    }
+    numberNotes(node.content, noteText, counters);
+  }
 }
 
 /** Alignment set on the paragraph itself (w:jc), as the editor names it. */
@@ -143,6 +203,8 @@ export function ooxmlToRichDocument(
      * break (a paragraph carrying sectPr), for an imported section break.
      */
     sectionBreak?: (index: number) => Record<string, unknown>;
+    /** The text of a footnote or endnote, by its id, shown on its reference. */
+    noteText?: (kind: string, id: string) => string;
   } = {},
 ): JSONContent {
   const content: JSONContent[] = [];
@@ -214,6 +276,7 @@ export function ooxmlToRichDocument(
     }
   }
 
+  numberNotes(content, options.noteText);
   return {
     type: "doc",
     content: content.length > 0 ? content : [{ type: "paragraph" }],

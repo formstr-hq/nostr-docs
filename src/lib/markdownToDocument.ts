@@ -11,6 +11,7 @@ import { TableCell } from "@tiptap/extension-table-cell";
 import { Columns, Column } from "../components/editor/extensions/Columns";
 import { MarkdownColor } from "../components/editor/extensions/MarkdownColor";
 import { OoxmlBlock } from "../components/editor/extensions/OoxmlBlock";
+import { OoxmlInline } from "../components/editor/extensions/OoxmlInline";
 import { OoxmlImage } from "../components/editor/extensions/OoxmlImage";
 import { Page } from "../components/editor/extensions/Page";
 import { PageHeaderFooter } from "../components/editor/extensions/PageHeaderFooter";
@@ -45,6 +46,7 @@ const documentExtensions = [
   Columns,
   Column,
   OoxmlBlock,
+  OoxmlInline,
   OoxmlImage,
   Page,
   PageHeaderFooter,

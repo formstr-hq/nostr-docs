@@ -27,6 +27,29 @@ export interface OoxmlRun {
   linkAttrs?: string;
   /** The field instruction of a link Word wrote as a HYPERLINK field. */
   fieldInstr?: string;
+  /**
+   * A run the editor shows as one inline object (a footnote reference),
+   * written back exactly as Word wrote it. Its `text` is INLINE_OBJECT.
+   */
+  rawXml?: string;
+}
+
+/** The one character an inline object stands for in a paragraph's text. */
+export const INLINE_OBJECT = "\uFFFC";
+
+/** Run content the editor shows as an inline object. */
+const NOTE_REFERENCES = new Set(["footnoteReference", "endnoteReference"]);
+
+/** A run holding only a footnote or endnote reference (and its properties). */
+function noteReferenceRun(run: Element): boolean {
+  let reference = false;
+  for (let i = 0; i < run.childNodes.length; i += 1) {
+    const child = run.childNodes.item(i);
+    if (!child || !isElement(child) || child.localName === "rPr") continue;
+    if (reference || !child.localName || !NOTE_REFERENCES.has(child.localName)) return false;
+    reference = true;
+  }
+  return reference;
 }
 
 export interface OoxmlParagraph {
@@ -321,6 +344,15 @@ function parseParagraph(
       continue;
     }
     if (child.localName !== "r") return null;
+    if (noteReferenceRun(child)) {
+      const rPr = firstElement(child, "rPr");
+      runs.push({
+        text: INLINE_OBJECT,
+        rawXml: outerXml(child),
+        ...(rPr ? { rPrXml: innerXml(rPr) } : {}),
+      });
+      continue;
+    }
     const run = parseRun(child);
     if (!run) return null;
     if (run.text.length > 0 || run.rPrXml) runs.push(run);
@@ -494,6 +526,10 @@ function appendRaw(doc: Document, parent: Element, xml: string): void {
 }
 
 function appendRun(doc: Document, paragraph: Element, run: OoxmlRun): void {
+  if (run.rawXml) {
+    appendRaw(doc, paragraph, run.rawXml);
+    return;
+  }
   const r = doc.createElementNS(W_NS, "w:r");
   if (run.rPrXml) {
     const rPr = doc.createElementNS(W_NS, "w:rPr");
