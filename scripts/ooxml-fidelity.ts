@@ -741,4 +741,15 @@ for (const fixture of fixtures) {
   );
 }
 
+{
+  console.log("\n== the line Word writes after <?xml ?> ==");
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>Hi</w:t></w:r></w:p></w:body></w:document>`;
+  check("an untouched document keeps its first line exactly", serializeDocumentXml(parseDocumentXml(xml)) === xml);
+  const parsed = parseDocumentXml(xml);
+  applyRichDocumentToOoxml(parsed, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Hello" }] }] });
+  const out = serializeDocumentXml(parsed);
+  check("and so does an edited one", out.startsWith('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<w:document') && out.includes("Hello"), out);
+}
+
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

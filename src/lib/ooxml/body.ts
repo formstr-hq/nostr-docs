@@ -8,8 +8,10 @@ import {
   outerXml,
   parseFragment,
   parseXml,
+  prologOf,
   serializeXml,
   wAttr,
+  withProlog,
 } from "./xml";
 
 export interface OoxmlRun {
@@ -124,6 +126,8 @@ export interface OoxmlDocument {
   sectPrXml?: string;
   /** Invisible markers after the last block, re-emitted before `sectPrXml`. */
   tailXml?: string;
+  /** The text before the root element, kept byte for byte. */
+  prolog?: string;
 }
 
 /**
@@ -495,7 +499,14 @@ export function parseDocumentXml(
     blocks.push({ kind: "raw", xml: (leading.leadingXml ?? "") + outerXml(node) });
   }
 
-  return { doc, body, blocks, sectPrXml, ...(markers ? { tailXml: markers } : {}) };
+  return {
+    doc,
+    body,
+    blocks,
+    sectPrXml,
+    ...(markers ? { tailXml: markers } : {}),
+    prolog: prologOf(xml),
+  };
 }
 
 function appendText(doc: Document, run: Element, text: string): void {
@@ -636,7 +647,7 @@ function appendTable(doc: Document, body: Element, table: OoxmlTable): void {
 
 /** Serialize the body back into the original document root. */
 export function serializeDocumentXml(parsed: OoxmlDocument): string {
-  const { doc, body, blocks, sectPrXml, tailXml } = parsed;
+  const { doc, body, blocks, sectPrXml, tailXml, prolog } = parsed;
   while (body.firstChild) body.removeChild(body.firstChild);
 
   for (const block of blocks) {
@@ -653,7 +664,8 @@ export function serializeDocumentXml(parsed: OoxmlDocument): string {
   if (tailXml) appendRaw(doc, body, tailXml);
   if (sectPrXml) appendRaw(doc, body, sectPrXml);
 
-  return serializeXml(doc);
+  const xml = serializeXml(doc);
+  return prolog === undefined ? xml : withProlog(xml, prolog);
 }
 
 /** Replace the text of a paragraph, keeping its paragraph/run properties. */
