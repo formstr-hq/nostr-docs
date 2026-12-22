@@ -61,9 +61,9 @@ function wordSpacing(word: NonNullable<PageLayout["word"]>) {
       paddingTop: `${word.spaceBeforePt}pt`,
       paddingBottom: `${word.spaceAfterPt}pt`,
     },
-    // Word's list styles put no space between items, only after the list.
-    "&& ul, && ol": { marginTop: 0, marginBottom: `${word.spaceAfterPt}pt` },
-    "&& li > p": { paddingTop: 0, paddingBottom: 0 },
+    // A list item is a paragraph like any other: its own style's spacing
+    // (a contextual list style takes the space between items away, below).
+    "&& ul, && ol": { marginTop: 0, marginBottom: 0 },
     // Word's tables: no space around them, its cell padding (5.4pt at the
     // sides unless the table says otherwise), and in cells the spacing the
     // table style gives paragraphs. A table made here is saved with single
@@ -87,8 +87,6 @@ function wordSpacing(word: NonNullable<PageLayout["word"]>) {
     "&& a": { color: "#0563C1" },
     ...wordStyleRules(word.styles ?? {}),
     ...charStyleRules(word.charStyles ?? {}),
-    // In lists and table cells, as for plain paragraphs, no space around items.
-    "&& li > p[data-word-style]": { paddingTop: 0, paddingBottom: 0 },
   };
 }
 
@@ -143,6 +141,13 @@ function wordStyleRules(styles: NonNullable<WordPresentation["styles"]>) {
       // Word leaves out the space between two paragraphs of this style.
       rules[`&& ${self} + ${self}`] = { paddingTop: 0 };
       rules[`&& ${self}:has(+ ${self})`] = { paddingBottom: 0 };
+      // In a list of this style: none between items, the style's own after the
+      // list's last one (also when that is in a list nested at the end).
+      rules[`&& li > ${self}`] = { paddingTop: 0, paddingBottom: 0 };
+      const lastItem = `:is(ul, ol):not(li *) > li:last-child`;
+      rules[`&& ${lastItem} > ${self}:last-child, && ${lastItem} > :is(ul, ol):last-child > li:last-child > ${self}:last-child`] = {
+        paddingBottom: `${look.spaceAfterPt}pt`,
+      };
     }
   }
   return rules;
