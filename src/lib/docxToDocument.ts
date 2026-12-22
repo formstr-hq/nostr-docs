@@ -12,6 +12,7 @@ import { isHorizontalLine } from "./ooxml/rule";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
 import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
 import { readThemeFonts } from "./ooxml/theme";
+import { cssLineHeight, readDocumentDefaults } from "./ooxml/styles";
 import {
   allSectionElements,
   applyLayoutToSection,
@@ -116,12 +117,22 @@ export async function docxToRichDocument(
     ],
   };
   const setup = await parsePageSetup(pkg);
-  const layout =
+  const pageSetup =
     sectionLayouts[0] ??
     pageSetupToLayout(setup, {
       ...DEFAULT_PAGE_LAYOUT,
       canvasType: "page",
     });
+  // A plain paragraph as Word draws it: the document's own font, size, line
+  // spacing and space around it, shown on Word's white paper.
+  const defaults = await readDocumentDefaults(pkg, parsed.themeFonts);
+  const layout: PageLayout = {
+    ...pageSetup,
+    ...(defaults.fontFamily ? { fontFamily: defaults.fontFamily } : {}),
+    fontSizePt: defaults.fontSizePt,
+    lineHeight: Math.max(1, cssLineHeight(defaults.line, defaults.fontFamily, defaults.fontSizePt)),
+    word: { spaceBeforePt: defaults.spaceBeforePt, spaceAfterPt: defaults.spaceAfterPt },
+  };
 
   const rawBlocks = countRawBlocks(doc);
   const messages: string[] = [];

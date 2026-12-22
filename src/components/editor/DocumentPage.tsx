@@ -36,6 +36,31 @@ function contentStyle(layout: PageLayout) {
       margin: "1.15em 0",
       opacity: 0.9,
     },
+    ...(layout.word ? wordSpacing(layout.word) : {}),
+  };
+}
+
+/**
+ * A page imported from Word keeps only the document's own spacing: no app
+ * letter spacing, and a plain paragraph's space before and after as Word
+ * states it. Word adds the space after one paragraph to the space before the
+ * next, where CSS margins would collapse, so the spacing is padding.
+ * `&&` outranks the editor's own `.tiptap p` rule, which a page sheet sits
+ * inside rather than around.
+ */
+function wordSpacing(word: NonNullable<PageLayout["word"]>) {
+  return {
+    letterSpacing: "normal",
+    "&& p": {
+      margin: 0,
+      paddingTop: `${word.spaceBeforePt}pt`,
+      paddingBottom: `${word.spaceAfterPt}pt`,
+    },
+    // Word's list styles put no space between items, only after the list.
+    "&& ul, && ol": { marginTop: 0, marginBottom: `${word.spaceAfterPt}pt` },
+    "&& li > p, && td p, && th p": { paddingTop: 0, paddingBottom: 0 },
+    // Word's Hyperlink style; a colour the document sets on the text wins.
+    "&& a": { color: "#0563C1" },
   };
 }
 
@@ -146,8 +171,9 @@ export function DocumentPage({
           boxSizing: "border-box",
           display: "flex",
           flexDirection: "column",
-          bgcolor: isDark ? "#1d1d21" : "#ffffff",
-          color: isDark ? "#ececec" : "#1a1a1a",
+          // Word's paper is white with black ("automatic") text in every app theme.
+          bgcolor: isDark && !layout.word ? "#1d1d21" : "#ffffff",
+          color: layout.word ? "#000000" : isDark ? "#ececec" : "#1a1a1a",
           borderRadius: 0.5,
           boxShadow: isDark
             ? "0 10px 32px rgba(0,0,0,0.45)"
@@ -165,6 +191,7 @@ export function DocumentPage({
           firstInSection={firstInSection}
           sectionPageCount={sectionPageCount}
           marginSx={marginSx}
+          word={!!layout.word}
         />
         <Box
           data-pages-content
@@ -183,6 +210,7 @@ export function DocumentPage({
           firstInSection={firstInSection}
           sectionPageCount={sectionPageCount}
           marginSx={marginSx}
+          word={!!layout.word}
         />
       </Box>
     </Box>

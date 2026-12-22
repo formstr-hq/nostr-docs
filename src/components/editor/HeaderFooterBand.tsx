@@ -429,6 +429,7 @@ export function HeaderFooterBand({
   firstInSection = pageIndex === 0,
   sectionPageCount,
   marginSx,
+  word = false,
 }: {
   band: BandKind;
   pageIndex: number;
@@ -436,6 +437,8 @@ export function HeaderFooterBand({
   firstInSection?: boolean;
   sectionPageCount?: number;
   marginSx: Record<"top" | "right" | "bottom" | "left", PageSpacing>;
+  /** A page from Word: the band is drawn like the body text, as Word draws it. */
+  word?: boolean;
 }) {
   const instance = useId();
   const editing = useContext(HeaderFooterEditingContext);
@@ -511,9 +514,9 @@ export function HeaderFooterBand({
       }}
       sx={{
         flexShrink: 0,
-        fontSize: "0.72em",
-        letterSpacing: "0.01em",
-        color: "text.secondary",
+        fontSize: word ? "1em" : "0.72em",
+        letterSpacing: word ? "normal" : "0.01em",
+        color: word ? "inherit" : "text.secondary",
         cursor: canActivate ? "text" : undefined,
         ...(inMargin
           ? {

@@ -114,6 +114,17 @@ export interface PageLayout {
   ruleColor?: string;
   header?: PageHeaderFooter;
   footer?: PageHeaderFooter;
+  /**
+   * Set on a page imported from Word: it is shown as Word shows it, on white
+   * paper with its own colours in every app theme, without the editor's own
+   * spacing, and with Word's space before and after a plain paragraph.
+   */
+  word?: WordPresentation;
+}
+
+export interface WordPresentation {
+  spaceBeforePt: number;
+  spaceAfterPt: number;
 }
 
 export const DEFAULT_STYLES: DocumentStyles = {
@@ -378,6 +389,14 @@ export function normalizePageLayout(input: unknown): PageLayout {
     ruleColor: cleanColor(raw.ruleColor),
     header: cleanHeaderFooter(raw.header),
     footer: cleanHeaderFooter(raw.footer),
+    ...(raw.word && typeof raw.word === "object"
+      ? {
+          word: {
+            spaceBeforePt: clamp(Number(raw.word.spaceBeforePt), 0, 200, 0),
+            spaceAfterPt: clamp(Number(raw.word.spaceAfterPt), 0, 200, 0),
+          },
+        }
+      : {}),
   };
 }
 

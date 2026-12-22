@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { DEFAULT_PAGE_LAYOUT } from "../src/lib/docLayout";
+import { DEFAULT_PAGE_LAYOUT, normalizePageLayout } from "../src/lib/docLayout";
+import { cssLineHeight, documentDefaultsFromStyles } from "../src/lib/ooxml/styles";
+import { docxToRichDocument } from "../src/lib/docxToDocument";
 import { parseXml } from "../src/lib/ooxml/xml";
 import { bandText } from "../src/lib/headerFooterDoc";
 import { importHeaderFooters } from "../src/lib/ooxml/headerFooter";
@@ -927,6 +929,66 @@ for (const fixture of fixtures) {
     "taking a run's font and size away leaves only its East Asian font",
     clearedOut.includes('<w:r><w:rPr><w:rFonts w:eastAsia="MS Mincho"/></w:rPr><w:t>Georgia</w:t></w:r>'),
     clearedOut,
+  );
+}
+
+{
+  console.log("\n== Word's look for a plain paragraph ==");
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const styles = (defaults: string, normal = "") =>
+    `<w:styles ${W}><w:docDefaults>${defaults}</w:docDefaults>` +
+    `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>${normal}</w:style></w:styles>`;
+  const theme = { major: "Calibri Light", minor: "Calibri" };
+  const themed = documentDefaultsFromStyles(
+    styles(
+      '<w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/><w:sz w:val="24"/></w:rPr></w:rPrDefault>' +
+        '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault>',
+    ),
+    theme,
+  );
+  check(
+    "document defaults: theme font, size, space after and line spacing",
+    JSON.stringify(themed) ===
+      JSON.stringify({ fontFamily: "Calibri", fontSizePt: 12, spaceBeforePt: 0, spaceAfterPt: 8, line: { rule: "auto", multiple: 278 / 240 } }),
+    JSON.stringify(themed),
+  );
+  const normal = documentDefaultsFromStyles(
+    styles(
+      '<w:rPrDefault><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>',
+      '<w:pPr><w:spacing w:beforeAutospacing="1" w:after="0" w:line="300" w:lineRule="exact"/></w:pPr><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/></w:rPr>',
+    ),
+    theme,
+  );
+  check(
+    "the Normal style goes on top: its font, auto spacing and exact lines",
+    JSON.stringify(normal) ===
+      JSON.stringify({ fontFamily: "Georgia", fontSizePt: 11, spaceBeforePt: 14, spaceAfterPt: 0, line: { rule: "exact", pt: 15 } }),
+    JSON.stringify(normal),
+  );
+  const none = documentDefaultsFromStyles(styles(""), theme);
+  check("no defaults at all: Word's own Times New Roman 10pt, single, no spacing", JSON.stringify(none) === JSON.stringify({ fontFamily: "Times New Roman", fontSizePt: 10, spaceBeforePt: 0, spaceAfterPt: 0, line: { rule: "auto", multiple: 1 } }), JSON.stringify(none));
+  check(
+    "line spacing becomes a CSS line height for the font",
+    cssLineHeight({ rule: "auto", multiple: 278 / 240 }, "Calibri", 12) === 1.413 &&
+      cssLineHeight({ rule: "exact", pt: 15 }, "Georgia", 12) === 1.25 &&
+      cssLineHeight({ rule: "atLeast", pt: 6 }, "Arial", 12) === 1.15,
+    [
+      cssLineHeight({ rule: "auto", multiple: 278 / 240 }, "Calibri", 12),
+      cssLineHeight({ rule: "exact", pt: 15 }, "Georgia", 12),
+      cssLineHeight({ rule: "atLeast", pt: 6 }, "Arial", 12),
+    ].join(" "),
+  );
+  const kept = normalizePageLayout({ ...DEFAULT_PAGE_LAYOUT, word: { spaceBeforePt: 0, spaceAfterPt: 8 } });
+  check(
+    "a page's Word presentation survives being saved",
+    kept.word?.spaceAfterPt === 8 && kept.word.spaceBeforePt === 0 && normalizePageLayout(DEFAULT_PAGE_LAYOUT).word === undefined,
+    JSON.stringify(kept.word),
+  );
+  const imported = await docxToRichDocument(readFileSync(join(fixtureDir, "report.docx")).buffer as ArrayBuffer);
+  check(
+    "an imported document carries its own typography and Word's spacing",
+    !!imported.layout.word && imported.layout.fontSizePt > 0 && imported.layout.lineHeight >= 1,
+    JSON.stringify({ font: imported.layout.fontFamily, size: imported.layout.fontSizePt, line: imported.layout.lineHeight, word: imported.layout.word }),
   );
 }
 
