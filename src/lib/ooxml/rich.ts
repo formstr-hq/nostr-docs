@@ -8,7 +8,7 @@ import type {
 import { HORIZONTAL_LINE, isHorizontalLine } from "./rule";
 import { runFont, runFormatOf, runHalfPoints } from "./runFormat";
 import type { ThemeFonts } from "./theme";
-import { cssLineHeight } from "./styles";
+import { cssLineHeight, pPrBreakRules, type WordBreakRules } from "./styles";
 import type { WordTableLook } from "./tables";
 
 export function headingLevel(styleId: string | undefined): number | null {
@@ -39,6 +39,25 @@ export interface RunMarkOptions {
   theme?: ThemeFonts;
   /** The font and size a paragraph of this style is drawn in, for its line spacing. */
   paragraphFont?: (styleId: string | undefined) => { fontFamily?: string; fontSizePt: number };
+  /** The page-break rules a paragraph of this style has from it. */
+  paragraphBreaks?: (styleId: string | undefined) => WordBreakRules;
+}
+
+/**
+ * Where the page may break around a paragraph (its style's rules, then its
+ * own), kept only where they differ from the editor's own: a heading keeps
+ * with the next paragraph, and every paragraph has widow control.
+ */
+function paragraphBreaks(paragraph: OoxmlParagraph, heading: boolean, options: RunMarkOptions) {
+  if (!options.paragraphBreaks) return undefined;
+  const rules = { ...options.paragraphBreaks(paragraph.styleId), ...pPrBreakRules(paragraph.pPrXml) };
+  const editor: Required<WordBreakRules> = { keepNext: heading, keepLines: false, pageBreakBefore: false, widowControl: true };
+  const differs: WordBreakRules = {};
+  for (const name of Object.keys(editor) as (keyof WordBreakRules)[]) {
+    const value = rules[name] ?? (name === "widowControl" ? true : false);
+    if (value !== editor[name]) differs[name] = value;
+  }
+  return Object.keys(differs).length > 0 ? differs : undefined;
 }
 
 const pAttr = (tag: string | undefined, name: string) =>
@@ -214,12 +233,14 @@ export function paragraphNode(paragraph: OoxmlParagraph, options: RunMarkOptions
   // The Word style it is drawn in (see the page's Word style looks).
   const wordStyle = options.legacy ? undefined : paragraph.styleId;
   const own = options.legacy ? undefined : paragraphLayout(paragraph, options);
+  const breaks = options.legacy ? undefined : paragraphBreaks(paragraph, !!level, options);
   const attrs = {
     ...(level ? { level } : {}),
     ...(textAlign ? { textAlign } : {}),
     ...(wordStyle ? { wordStyle } : {}),
     ...(own?.indent ? { indent: own.indent } : {}),
     ...(own && Object.keys(own.layout).length > 0 ? { wordLayout: own.layout } : {}),
+    ...(breaks ? { wordBreak: breaks } : {}),
   };
   return {
     type: level ? "heading" : "paragraph",
@@ -395,12 +416,18 @@ export function ooxmlToRichDocument(
     noteText?: (kind: string, id: string) => string;
     /** The font and size a paragraph of a style is drawn in (for line spacing). */
     paragraphFont?: RunMarkOptions["paragraphFont"];
+    /** The page-break rules a paragraph of a style has from it. */
+    paragraphBreaks?: RunMarkOptions["paragraphBreaks"];
     /** How Word draws a table (widths, padding, borders, fills). */
     tableLook?: (table: OoxmlTable) => WordTableLook | undefined;
   } = {},
 ): JSONContent {
   const content: JSONContent[] = [];
-  const marks: RunMarkOptions = { theme: parsed.themeFonts, paragraphFont: options.paragraphFont };
+  const marks: RunMarkOptions = {
+    theme: parsed.themeFonts,
+    paragraphFont: options.paragraphFont,
+    paragraphBreaks: options.paragraphBreaks,
+  };
   const counters: ListCounters = new Map();
   const formatOf = (numId: string, ilvl: number) => parsed.numbering?.get(numId)?.get(ilvl)?.format;
   let index = 0;

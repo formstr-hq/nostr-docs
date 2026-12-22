@@ -13,7 +13,13 @@ import { applyRichDocumentToOoxml } from "./ooxml/writer";
 import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
 import { readThemeFonts } from "./ooxml/theme";
 import { tableLook, tableStylesFromXml } from "./ooxml/tables";
-import { cssLineHeight, readCharStyleLooks, readDocumentDefaults, readStyleLooks } from "./ooxml/styles";
+import {
+  cssLineHeight,
+  readCharStyleLooks,
+  readDocumentDefaults,
+  readStyleLooks,
+  styleBreakRules,
+} from "./ooxml/styles";
 import { readNumbering } from "./ooxml/numbering";
 import { readWordStyles } from "./ooxml/paragraphStyles";
 import { applyListNumbering } from "./ooxml/lists";
@@ -140,12 +146,16 @@ export async function docxToRichDocument(
   // A plain paragraph as Word draws it, and each style the body uses.
   const defaults = await readDocumentDefaults(pkg, parsed.themeFonts ?? {});
   const styleLooks = await readStyleLooks(pkg, parsed.themeFonts ?? {}, usedParagraphStyles(parsed));
-  const tableStyles = tableStylesFromXml(pkg.hasPart("word/styles.xml") ? await pkg.text("word/styles.xml") : undefined);
+  const stylesXml = pkg.hasPart("word/styles.xml") ? await pkg.text("word/styles.xml") : undefined;
+  const tableStyles = tableStylesFromXml(stylesXml);
+  // Where Word lets pages break around each style's paragraphs (keep with next, …).
+  const breakRules = styleBreakRules(stylesXml, usedParagraphStyles(parsed));
   const body = ooxmlToRichDocument(parsed, {
     tableLook: (table) =>
       tableLook(table, tableStyles, { fontFamily: defaults.fontFamily, fontSizePt: defaults.fontSizePt }),
     sectionBreak: (index) => ({ ...(setups[index] ?? {}) }),
     noteText: (kind, id) => notes.get(`${kind}:${id}`) ?? "",
+    paragraphBreaks: (styleId) => breakRules[styleId ?? ""] ?? breakRules[""] ?? {},
     paragraphFont: (styleId) => {
       const look = styleId ? styleLooks[styleId] : undefined;
       return { fontFamily: look?.fontFamily ?? defaults.fontFamily, fontSizePt: look?.fontSizePt ?? defaults.fontSizePt };

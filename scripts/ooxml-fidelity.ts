@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { DEFAULT_PAGE_LAYOUT, normalizePageLayout } from "../src/lib/docLayout";
+import { DEFAULT_PAGE_LAYOUT, normalizePageLayout, wordBandPlace } from "../src/lib/docLayout";
 import { tableLook, tableStylesFromXml } from "../src/lib/ooxml/tables";
-import { charStyleLooks, cssLineHeight, documentDefaultsFromStyles, styleLooks } from "../src/lib/ooxml/styles";
+import { charStyleLooks, cssLineHeight, documentDefaultsFromStyles, styleBreakRules, styleLooks } from "../src/lib/ooxml/styles";
 import { docxToRichDocument } from "../src/lib/docxToDocument";
 import { applyListNumbering } from "../src/lib/ooxml/lists";
 import { numberingFromXml } from "../src/lib/ooxml/numbering";
@@ -1341,6 +1341,93 @@ for (const fixture of fixtures) {
     out === xml.replace("<w:t>12</w:t>", "<w:t>15</w:t>"),
     out,
   );
+}
+
+{
+  console.log("\n== Word header and footer distances ==");
+  const kept = normalizePageLayout({ ...DEFAULT_PAGE_LAYOUT, word: { spaceBeforePt: 0, spaceAfterPt: 8, headerPt: 35.4, footerPt: 900 } });
+  check("distances are kept, clamped", kept.word?.headerPt === 35.4 && kept.word?.footerPt === 400, JSON.stringify(kept.word));
+  const dropped = normalizePageLayout({ ...DEFAULT_PAGE_LAYOUT, word: { spaceBeforePt: 0, spaceAfterPt: 8, headerPt: "x" as unknown as number } });
+  check("a distance that is not a number is dropped", dropped.word?.headerPt === undefined, JSON.stringify(dropped.word));
+  const place = wordBandPlace({ ...DEFAULT_PAGE_LAYOUT, margins: { top: 1, right: 1, bottom: 0.75, left: 1 }, word: { spaceBeforePt: 0, spaceAfterPt: 0, headerPt: 36, footerPt: 18 } }, "footer");
+  check("a footer sits its distance from the edge in its margin", JSON.stringify(place) === JSON.stringify({ marginPx: 72, distancePx: 24 }), JSON.stringify(place));
+}
+
+{
+  console.log("\n== Empty paragraphs as tall as their mark ==");
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const xml =
+    `<w:document ${NS}><w:body>` +
+    '<w:p><w:pPr><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:pPr></w:p>' +
+    '<w:p><w:pPr><w:rPr><w:sz w:val="24"/></w:rPr></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>' +
+    "</w:body></w:document>";
+  const parsed = parseDocumentXml(xml);
+  parsed.wordStyles = new Map();
+  parsed.numbering = new Map();
+  const doc = ooxmlToRichDocument(parsed, { paragraphFont: () => ({ fontFamily: "Calibri", fontSizePt: 11 }) });
+  const layouts = doc.content?.map((node) => node.attrs?.wordLayout ?? null);
+  check(
+    "only an empty paragraph takes its mark's font and size",
+    JSON.stringify(layouts) === JSON.stringify([{ markPt: 12, markFont: "Times New Roman" }, null]),
+    JSON.stringify(layouts),
+  );
+}
+
+{
+  console.log("\n== Word page-break rules ==");
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const stylesXml =
+    `<w:styles ${NS}><w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="160"/></w:pPr></w:pPrDefault></w:docDefaults>` +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading1"><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:keepLines/></w:pPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading2"><w:basedOn w:val="Heading1"/><w:pPr><w:keepNext w:val="0"/></w:pPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Caption"><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:widowControl w:val="0"/></w:pPr></w:style>' +
+    "</w:styles>";
+  const rules = styleBreakRules(stylesXml, ["Heading1", "Heading2", "Caption"]);
+  check(
+    "style rules follow the basedOn chain",
+    JSON.stringify(rules) ===
+      JSON.stringify({
+        "": {},
+        Heading1: { keepNext: true, keepLines: true },
+        Heading2: { keepNext: false, keepLines: true },
+        Caption: { keepNext: true, widowControl: false },
+      }),
+    JSON.stringify(rules),
+  );
+  const xml =
+    `<w:document ${NS}><w:body>` +
+    '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Kept</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Not kept</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>Caption</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:pageBreakBefore/><w:keepLines/></w:pPr><w:r><w:t>New page</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:t>Plain</w:t></w:r></w:p>' +
+    "</w:body></w:document>";
+  const parse = () => {
+    const parsed = parseDocumentXml(xml);
+    parsed.wordStyles = new Map();
+    parsed.numbering = new Map();
+    return parsed;
+  };
+  const doc = ooxmlToRichDocument(parse(), {
+    paragraphBreaks: (styleId) => rules[styleId ?? ""] ?? rules[""] ?? {},
+  });
+  const breaks = doc.content?.map((node) => node.attrs?.wordBreak ?? null);
+  check(
+    "paragraphs keep only the rules that differ from the editor's",
+    JSON.stringify(breaks) ===
+      JSON.stringify([
+        { keepLines: true },
+        { keepNext: false, keepLines: true },
+        { keepNext: true, widowControl: false },
+        { keepLines: true, pageBreakBefore: true },
+        null,
+      ]),
+    JSON.stringify(breaks),
+  );
+  const parsed = parse();
+  applyRichDocumentToOoxml(parsed, { type: "doc", attrs: doc.attrs, content: structuredClone(doc.content ?? []) });
+  check("an untouched page with break rules saves exactly", serializeDocumentXml(parsed) === xml);
 }
 
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

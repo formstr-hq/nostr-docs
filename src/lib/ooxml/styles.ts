@@ -149,6 +149,58 @@ const onOff = (xml: string | undefined, name: string): boolean | undefined => {
   return !/\bw:val="(0|false|off)"/.test(tag);
 };
 
+/** Where Word lets a paragraph's page break fall (w:keepNext and the rest). */
+export interface WordBreakRules {
+  keepNext?: boolean;
+  keepLines?: boolean;
+  pageBreakBefore?: boolean;
+  widowControl?: boolean;
+}
+
+const BREAK_RULES = ["keepNext", "keepLines", "pageBreakBefore", "widowControl"] as const;
+
+/** Break rules a pPr states itself (a tracked change's old pPr left out). */
+export function pPrBreakRules(pPr: string | undefined): WordBreakRules {
+  const own = (pPr ?? "").replace(/<w:pPrChange\b[\s\S]*?<\/w:pPrChange>/g, "");
+  const rules: WordBreakRules = {};
+  for (const name of BREAK_RULES) {
+    const value = onOff(own, name);
+    if (value !== undefined) rules[name] = value;
+  }
+  return rules;
+}
+
+/**
+ * The break rules of each paragraph style, through its basedOn chain from the
+ * document defaults; "" is the default paragraph style (a paragraph with none).
+ */
+export function styleBreakRules(stylesXml: string | undefined, ids: Iterable<string>): Record<string, WordBreakRules> {
+  const result: Record<string, WordBreakRules> = {};
+  if (!stylesXml) return result;
+  const basePPr = inner(inner(inner(stylesXml, "docDefaults") ?? "", "pPrDefault") ?? "", "pPr");
+  const styles = new Map<string, { basedOn?: string; pPr?: string }>();
+  let defaultId: string | undefined;
+  for (const match of stylesXml.matchAll(/<w:style\b([^>]*)>([\s\S]*?)<\/w:style>/g)) {
+    const id = attr(match[1], "styleId");
+    if (!id || attr(match[1], "type") !== "paragraph") continue;
+    if (/\bw:default="(1|true|on)"/.test(match[1])) defaultId = id;
+    styles.set(id, { basedOn: attr(/<w:basedOn\b[^>]*>/.exec(match[2])?.[0], "val"), pPr: inner(match[2], "pPr") });
+  }
+  for (const id of ["", ...ids]) {
+    const chain: (string | undefined)[] = [];
+    const seen = new Set<string>();
+    for (let current: string | undefined = id || defaultId; current && !seen.has(current); ) {
+      const style = styles.get(current);
+      if (!style) break;
+      seen.add(current);
+      chain.unshift(style.pPr);
+      current = style.basedOn;
+    }
+    result[id] = Object.assign({}, pPrBreakRules(basePPr), ...chain.map(pPrBreakRules));
+  }
+  return result;
+}
+
 /** The look of each named paragraph style, resolved through its basedOn chain. */
 export function styleLooks(
   stylesXml: string | undefined,
