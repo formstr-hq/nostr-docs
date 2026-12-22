@@ -19,6 +19,7 @@ import {
   readDocumentDefaults,
   readStyleLooks,
   styleBreakRules,
+  styleBreaksOf,
 } from "./ooxml/styles";
 import { readNumbering } from "./ooxml/numbering";
 import { readWordStyles } from "./ooxml/paragraphStyles";
@@ -60,6 +61,12 @@ async function readPackageStyles(parsed: OoxmlDocument, pkg: DocxPackage): Promi
   parsed.themeFonts = await readThemeFonts(pkg);
   parsed.wordStyles = await readWordStyles(pkg);
   parsed.numbering = await readNumbering(pkg);
+  // Where Word lets pages break around each paragraph style (keep with next, …).
+  const paragraphStyles = [...parsed.wordStyles].filter(([, style]) => style.type === "paragraph").map(([id]) => id);
+  parsed.breakRules = styleBreakRules(
+    pkg.hasPart("word/styles.xml") ? await pkg.text("word/styles.xml") : undefined,
+    paragraphStyles,
+  );
 }
 import {
   allSectionElements,
@@ -148,14 +155,12 @@ export async function docxToRichDocument(
   const styleLooks = await readStyleLooks(pkg, parsed.themeFonts ?? {}, usedParagraphStyles(parsed));
   const stylesXml = pkg.hasPart("word/styles.xml") ? await pkg.text("word/styles.xml") : undefined;
   const tableStyles = tableStylesFromXml(stylesXml);
-  // Where Word lets pages break around each style's paragraphs (keep with next, …).
-  const breakRules = styleBreakRules(stylesXml, usedParagraphStyles(parsed));
   const body = ooxmlToRichDocument(parsed, {
     tableLook: (table) =>
       tableLook(table, tableStyles, { fontFamily: defaults.fontFamily, fontSizePt: defaults.fontSizePt }),
     sectionBreak: (index) => ({ ...(setups[index] ?? {}) }),
     noteText: (kind, id) => notes.get(`${kind}:${id}`) ?? "",
-    paragraphBreaks: (styleId) => breakRules[styleId ?? ""] ?? breakRules[""] ?? {},
+    paragraphBreaks: (styleId) => styleBreaksOf(parsed.breakRules, styleId),
     paragraphFont: (styleId) => {
       const look = styleId ? styleLooks[styleId] : undefined;
       return { fontFamily: look?.fontFamily ?? defaults.fontFamily, fontSizePt: look?.fontSizePt ?? defaults.fontSizePt };

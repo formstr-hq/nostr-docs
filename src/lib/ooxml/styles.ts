@@ -1,6 +1,7 @@
 import type { DocxPackage } from "./package";
 import { runFont, runHalfPoints } from "./runFormat";
 import type { ThemeFonts } from "./theme";
+import { FLOW_RULES, type FlowRule, type ParagraphFlow } from "../pageFlow";
 
 /** A paragraph's line spacing as Word states it. */
 export type WordLineSpacing =
@@ -158,6 +159,32 @@ export interface WordBreakRules {
 }
 
 const BREAK_RULES = ["keepNext", "keepLines", "pageBreakBefore", "widowControl"] as const;
+
+/** Word's name for each of the editor's page-break settings (lib/pageFlow). */
+export const WORD_FLOW: Record<FlowRule, keyof WordBreakRules> = {
+  keepWithNext: "keepNext",
+  keepLinesTogether: "keepLines",
+  pageBreakBefore: "pageBreakBefore",
+  widowControl: "widowControl",
+};
+
+/**
+ * What Word does with a paragraph: its own pPr's rules over its style's, and
+ * Word's defaults for the rest (widow control on, the others off).
+ */
+export function wordFlow(style: WordBreakRules, own: WordBreakRules = {}): ParagraphFlow {
+  const flow = {} as ParagraphFlow;
+  for (const rule of FLOW_RULES) {
+    const name = WORD_FLOW[rule];
+    flow[rule] = own[name] ?? style[name] ?? name === "widowControl";
+  }
+  return flow;
+}
+
+/** A paragraph style's break rules; a style Word doesn't know draws as the default one. */
+export function styleBreaksOf(rules: Record<string, WordBreakRules> | undefined, styleId: string | undefined): WordBreakRules {
+  return rules?.[styleId ?? ""] ?? rules?.[""] ?? {};
+}
 
 /** Break rules a pPr states itself (a tracked change's old pPr left out). */
 export function pPrBreakRules(pPr: string | undefined): WordBreakRules {

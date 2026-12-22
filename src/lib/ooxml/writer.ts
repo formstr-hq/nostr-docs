@@ -7,7 +7,9 @@ import {
   type OoxmlRun,
   type OoxmlTable,
 } from "./body";
-import { OOXML_IMPORT_VERSION, headingLevel, paragraphNode } from "./rich";
+import { OOXML_FLOW_VERSION, OOXML_MARKS_VERSION, headingLevel, paragraphNode } from "./rich";
+import { WORD_FLOW, pPrBreakRules, styleBreaksOf, wordFlow, type WordBreakRules } from "./styles";
+import { FLOW_RULES, flowAttrs, paragraphFlow } from "../pageFlow";
 import { alignBlocks } from "./align";
 import {
   backgroundXml,
@@ -24,13 +26,21 @@ import { styleNumbering, type WordStyles } from "./paragraphStyles";
 /**
  * Whether the page being written shows underline, strike, highlight,
  * super/subscript and run fonts and sizes as marks (imported with
- * OOXML_IMPORT_VERSION 2), so a mark taken away takes the property away; and
+ * OOXML_MARKS_VERSION), so a mark taken away takes the property away; and
  * the theme fonts runs may name. Set for the length of one
  * applyRichDocumentToOoxml call.
  */
 let exactMarks = false;
 let themeFonts: ThemeFonts | undefined;
 let wordStyles: WordStyles | undefined;
+/**
+ * Each paragraph style's page-break rules, and whether the page read them into
+ * its paragraphs' settings (imported with OOXML_FLOW_VERSION): then a rewritten
+ * paragraph gets Word rules that match its settings. A page imported earlier
+ * only writes the settings someone set.
+ */
+let breakRules: Record<string, WordBreakRules> | undefined;
+let exactFlow = false;
 
 /** A w:ind's left indent in the editor's steps of 360 twips (a quarter inch). */
 function indentSteps(ind: string | undefined): number {
@@ -496,14 +506,16 @@ function paragraphPrint(node: JSONContent, list: boolean, quote = false, endsSec
     else if (piece.text) runs.push([piece.text, marks]);
   }
   const align = node.attrs?.textAlign;
+  const heading = node.type === "heading";
   return JSON.stringify([
-    node.type === "heading" ? Number(node.attrs?.level) || 1 : 0,
+    heading ? Number(node.attrs?.level) || 1 : 0,
     list,
     align && align !== "left" ? align : "",
     Number(node.attrs?.indent) || 0,
     quote,
     endsSection,
     runs,
+    flowAttrs(paragraphFlow(node.attrs, heading), heading),
   ]);
 }
 
@@ -523,7 +535,13 @@ const endsSection = (paragraph: OoxmlParagraph) => !!paragraph.pPrXml?.includes(
 /** Numbered paragraphs inside a table cell are shown as plain ones, so there `inCell` ignores the numbering. */
 function sourceParagraphPrint(paragraph: OoxmlParagraph, inCell = false): string {
   // A page imported before the newer marks is compared as it was shown then.
-  return paragraphPrint(paragraphNode(paragraph, { legacy: !exactMarks, theme: themeFonts }), !inCell && !!paragraph.numbered, false, endsSection(paragraph));
+  const node = paragraphNode(paragraph, {
+    legacy: !exactMarks,
+    theme: themeFonts,
+    // Read with the page-break settings only where the import read them too.
+    paragraphBreaks: exactFlow ? (styleId) => styleBreaksOf(breakRules, styleId) : undefined,
+  });
+  return paragraphPrint(node, !inCell && !!paragraph.numbered, false, endsSection(paragraph));
 }
 
 const cellBlocks = (cell: JSONContent) =>
@@ -668,7 +686,29 @@ function writeParagraph(
   } else if (indent > 0 && !target.list) {
     paragraph.pPrXml = setPPr(paragraph.pPrXml, "ind", `<w:ind w:left="${indent}"/>`);
   }
+  writeFlow(paragraph, node);
   return paragraph;
+}
+
+/**
+ * Word's page-break rules for a rewritten paragraph, from its settings: each
+ * rule Word would get wrong is set on the paragraph, or taken off it where its
+ * style already gives the right one. Rules Word already gets right are left as
+ * they are. On a page imported before OOXML_FLOW_VERSION, only settings
+ * someone set are written.
+ */
+function writeFlow(paragraph: OoxmlParagraph, node: JSONContent): void {
+  const want = paragraphFlow(node.attrs, node.type === "heading");
+  const style = styleBreaksOf(breakRules, paragraph.styleId);
+  const have = wordFlow(style, pPrBreakRules(paragraph.pPrXml));
+  const fromStyle = wordFlow(style);
+  for (const rule of FLOW_RULES) {
+    if (!exactFlow && typeof node.attrs?.[rule] !== "boolean") continue;
+    if (have[rule] === want[rule]) continue;
+    const name = WORD_FLOW[rule];
+    const element = want[rule] === fromStyle[rule] ? null : want[rule] ? `<w:${name}/>` : `<w:${name} w:val="0"/>`;
+    paragraph.pPrXml = setPPr(paragraph.pPrXml, name, element);
+  }
 }
 
 /** Paragraphs of a table cell: untouched ones keep their exact XML. */
@@ -778,9 +818,12 @@ export function applyRichDocumentToOoxml(
   parsed: OoxmlDocument,
   rich: JSONContent,
 ): void {
-  exactMarks = Number(rich.attrs?.ooxmlVersion) >= OOXML_IMPORT_VERSION;
+  exactMarks = Number(rich.attrs?.ooxmlVersion) >= OOXML_MARKS_VERSION;
+  // (Only with the styles' rules, which the import read the settings with.)
+  exactFlow = Number(rich.attrs?.ooxmlVersion) >= OOXML_FLOW_VERSION && !!parsed.breakRules;
   themeFonts = parsed.themeFonts;
   wordStyles = parsed.wordStyles;
+  breakRules = parsed.breakRules;
   // Read the source's lists the way the page's import read them.
   if (exactMarks && parsed.wordStyles && parsed.numbering) {
     applyListNumbering(parsed, parsed.wordStyles, parsed.numbering);
@@ -789,8 +832,10 @@ export function applyRichDocumentToOoxml(
     applyBlocks(parsed, rich);
   } finally {
     exactMarks = false;
+    exactFlow = false;
     themeFonts = undefined;
     wordStyles = undefined;
+    breakRules = undefined;
   }
 }
 

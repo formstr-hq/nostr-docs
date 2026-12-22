@@ -67,6 +67,7 @@ import { useEditorState } from "@tiptap/react";
 import type { Editor } from "@tiptap/react";
 import DictationButton from "../dictation/DictationButton";
 import TextSuggestButton from "../textSuggest/TextSuggestButton";
+import ParagraphFlowMenu from "./ParagraphFlowMenu";
 import type { TextSuggestState } from "../../lib/textSuggest/types";
 import type { ProofreadStatus } from "../../hooks/textSuggest/useProofreadRequest";
 import { sha256Hex } from "../../utils/fileEncryption";
@@ -1692,6 +1693,9 @@ export function EditorToolbar({
               </IconButton>
             </Tooltip>
             )}
+
+            {/* Keep with next, keep lines together, … (body only) */}
+            {"setParagraphFlow" in editor.commands && <ParagraphFlowMenu editor={editor} />}
 
             <Divider orientation="vertical" flexItem sx={{ mx: 0.25, borderColor: (t) => alpha(t.palette.text.primary, 0.08) }} />
 

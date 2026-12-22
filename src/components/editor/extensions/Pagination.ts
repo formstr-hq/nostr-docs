@@ -2,7 +2,7 @@ import { Extension } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
-import { flowBreaks, type FlowBlock, type FlowLine } from "../../../lib/pageFlow";
+import { flowBreaks, paragraphFlow, type FlowBlock, type FlowLine } from "../../../lib/pageFlow";
 
 /*
  * Pages on screen. A page sheet holds the text between two page breaks the
@@ -252,16 +252,14 @@ function lineStart(view: EditorView, node: ProseMirrorNode, pos: number, top: nu
   return low > first && low < end ? low : null;
 }
 
-/** Rules a paragraph carries (Word's own settings, where the import kept them). */
+/** A paragraph's page-break settings (its own, else its kind's default; see ParagraphFlow). */
 function paragraphRules(node: ProseMirrorNode): Partial<FlowBlock> {
-  const word = (node.attrs.wordBreak ?? null) as
-    | { keepNext?: boolean; keepLines?: boolean; pageBreakBefore?: boolean; widowControl?: boolean }
-    | null;
+  const flow = paragraphFlow(node.attrs, node.type.name === "heading");
   return {
-    keepWithNext: word?.keepNext ?? node.type.name === "heading",
-    keepTogether: word?.keepLines ?? false,
-    pageBreakBefore: word?.pageBreakBefore ?? false,
-    widowControl: word?.widowControl ?? true,
+    keepWithNext: flow.keepWithNext,
+    keepTogether: flow.keepLinesTogether,
+    pageBreakBefore: flow.pageBreakBefore,
+    widowControl: flow.widowControl,
   };
 }
 

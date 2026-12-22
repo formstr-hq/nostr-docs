@@ -4,6 +4,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { TextStyle, FontSize, BackgroundColor } from "@tiptap/extension-text-style";
 import { DocumentFontFamily, OoxmlDocAttrs, VerticalAlign } from "../components/editor/extensions/WordFormatting";
 import Link from "@tiptap/extension-link";
+import { ParagraphFlowExtension } from "../components/editor/extensions/ParagraphFlow";
 import { Table } from "@tiptap/extension-table";
 import { TableRow } from "@tiptap/extension-table-row";
 import { TableHeader } from "@tiptap/extension-table-header";
@@ -39,6 +40,7 @@ const documentExtensions = [
   BackgroundColor,
   VerticalAlign,
   OoxmlDocAttrs,
+  ParagraphFlowExtension,
   DocumentFontFamily,
   FontSize,
   Link.configure({ openOnClick: false }),

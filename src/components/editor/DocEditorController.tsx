@@ -80,6 +80,7 @@ import { OoxmlInline } from "./extensions/OoxmlInline";
 import { OoxmlImage } from "./extensions/OoxmlImage";
 import { Page } from "./extensions/Page";
 import { Pagination, sheetGapCounts } from "./extensions/Pagination";
+import { ParagraphFlowExtension } from "./extensions/ParagraphFlow";
 import { unwrapPages, wrapInPages } from "./pageSheets";
 import { EncryptedFileNode } from "./extensions/EncryptedFileNode";
 import { CommentHighlight } from "./extensions/CommentHighlight";
@@ -1200,6 +1201,8 @@ Date: ${date} · Mood: ____
       BackgroundColor,
       VerticalAlign,
       OoxmlDocAttrs,
+      // Keep with next, keep lines together, page break before, widow control.
+      ParagraphFlowExtension,
       TextAlign.configure({ types: ["heading", "paragraph"] }),
       // html: true so <encrypted-file> tags round-trip through markdown storage.
       // transformPastedText: plain-text clipboard content (no text/html, e.g.

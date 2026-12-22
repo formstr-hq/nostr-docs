@@ -33,6 +33,7 @@ import {
 } from "../src/lib/ooxml/body";
 import { applyRichDocumentToOoxml } from "../src/lib/ooxml/writer";
 import { isPageBreakOnly, ooxmlToRichDocument } from "../src/lib/ooxml/rich";
+import { FLOW_RULES } from "../src/lib/pageFlow";
 import { unwrapPages, wrapInPages } from "../src/components/editor/pageSheets";
 import { HORIZONTAL_LINE, horizontalLineStyle, isHorizontalLine } from "../src/lib/ooxml/rule";
 import { embedNewImages } from "../src/lib/ooxml/bodyImages";
@@ -793,7 +794,7 @@ for (const fixture of fixtures) {
       .join(",");
   check(
     "Word's character formatting shows as marks",
-    doc.attrs?.ooxmlVersion === 2 &&
+    Number(doc.attrs?.ooxmlVersion) >= 2 &&
       style(0) === "underline" &&
       style(1) === "strike" &&
       style(2) === '{"backgroundColor":"#FFFF00"}' &&
@@ -1403,31 +1404,88 @@ for (const fixture of fixtures) {
     '<w:p><w:pPr><w:pageBreakBefore/><w:keepLines/></w:pPr><w:r><w:t>New page</w:t></w:r></w:p>' +
     '<w:p><w:r><w:t>Plain</w:t></w:r></w:p>' +
     "</w:body></w:document>";
-  const parse = () => {
-    const parsed = parseDocumentXml(xml);
+  const parse = (source = xml) => {
+    const parsed = parseDocumentXml(source);
     parsed.wordStyles = new Map();
     parsed.numbering = new Map();
+    parsed.breakRules = rules;
     return parsed;
   };
   const doc = ooxmlToRichDocument(parse(), {
     paragraphBreaks: (styleId) => rules[styleId ?? ""] ?? rules[""] ?? {},
   });
-  const breaks = doc.content?.map((node) => node.attrs?.wordBreak ?? null);
+  const flowOf = (node: JSONContent) =>
+    Object.fromEntries(FLOW_RULES.filter((rule) => node.attrs?.[rule] != null).map((rule) => [rule, node.attrs?.[rule]]));
+  const breaks = doc.content?.map(flowOf);
   check(
-    "paragraphs keep only the rules that differ from the editor's",
+    "paragraphs get the editor's settings, only where they differ from its defaults",
     JSON.stringify(breaks) ===
       JSON.stringify([
-        { keepLines: true },
-        { keepNext: false, keepLines: true },
-        { keepNext: true, widowControl: false },
-        { keepLines: true, pageBreakBefore: true },
-        null,
+        { keepLinesTogether: true },
+        { keepWithNext: false, keepLinesTogether: true },
+        { keepWithNext: true, widowControl: false },
+        { keepLinesTogether: true, pageBreakBefore: true },
+        {},
       ]),
     JSON.stringify(breaks),
   );
   const parsed = parse();
   applyRichDocumentToOoxml(parsed, { type: "doc", attrs: doc.attrs, content: structuredClone(doc.content ?? []) });
   check("an untouched page with break rules saves exactly", serializeDocumentXml(parsed) === xml);
+
+  console.log("\n== Page-break settings saved to Word ==");
+  /** Save `doc` with `change` made to its content; the pPr of each paragraph, by its text. */
+  const save = (change: (content: JSONContent[]) => void, attrs = doc.attrs, source = xml) => {
+    const content = structuredClone(doc.content ?? []);
+    change(content);
+    const target = parse(source);
+    applyRichDocumentToOoxml(target, { type: "doc", attrs, content });
+    const out = serializeDocumentXml(target);
+    const pPr = (text: string) =>
+      /<w:pPr>([\s\S]*?)<\/w:pPr>/.exec([...out.matchAll(/<w:p>[\s\S]*?<\/w:p>/g)].map((m) => m[0]).find((p) => p.includes(`>${text}<`)) ?? "")?.[1] ?? "";
+    return { out, pPr };
+  };
+  const set = (content: JSONContent[], index: number, values: Record<string, boolean | null>) => {
+    content[index] = { ...content[index], attrs: { ...content[index].attrs, ...values } };
+  };
+  {
+    const { out, pPr } = save((content) => set(content, 4, { keepLinesTogether: true }));
+    check("a setting turned on is written on the paragraph", pPr("Plain") === "<w:keepLines/>", pPr("Plain"));
+    check("the other paragraphs stay exactly as they were", out.replace(/<w:p><w:pPr><w:keepLines\/><\/w:pPr>(<w:r><w:t>Plain)/, "<w:p>$1") === xml);
+  }
+  {
+    const { pPr } = save((content) => set(content, 0, { keepWithNext: false }));
+    check("a setting its style turns on is turned off on the paragraph", pPr("Kept") === '<w:pStyle w:val="Heading1"/><w:keepNext w:val="0"/>', pPr("Kept"));
+  }
+  {
+    const { pPr } = save((content) => {
+      set(content, 1, { keepWithNext: null });
+      set(content, 2, { widowControl: null });
+      set(content, 3, { pageBreakBefore: null });
+    });
+    check("back to the default: a heading keeps with next again", pPr("Not kept") === '<w:pStyle w:val="Heading2"/><w:keepNext/>', pPr("Not kept"));
+    check("back to the default: widow control on", pPr("Caption") === '<w:pStyle w:val="Caption"/><w:widowControl/>', pPr("Caption"));
+    check("a setting the paragraph set itself is taken off it", pPr("New page") === "<w:keepLines/>", pPr("New page"));
+  }
+  {
+    const { pPr } = save((content) => {
+      content.push({ type: "heading", attrs: { level: 3 }, content: [{ type: "text", text: "Added heading" }] });
+      content.splice(4, 0, { type: "paragraph", content: [{ type: "text", text: "After the new page" }] });
+    });
+    check("a new heading keeps with next in Word too", pPr("Added heading") === '<w:pStyle w:val="Heading3"/><w:keepNext/>', pPr("Added heading"));
+    check("a new paragraph doesn't take rules it doesn't have from the one before", pPr("After the new page") === "", pPr("After the new page"));
+  }
+  {
+    // A page imported before the settings existed: its paragraphs have none.
+    const older = { ...doc.attrs, ooxmlVersion: 2 };
+    const { pPr } = save((content) => {
+      for (const node of content) for (const rule of FLOW_RULES) delete node.attrs?.[rule];
+      content[1] = { ...content[1], content: [{ type: "text", text: "Not kept, edited" }] };
+      set(content, 4, { pageBreakBefore: true });
+    }, older);
+    check("an older import keeps Word's rules on an edited paragraph", pPr("Not kept, edited") === '<w:pStyle w:val="Heading2"/>', pPr("Not kept, edited"));
+    check("an older import still writes a setting someone set", pPr("Plain") === "<w:pageBreakBefore/>", pPr("Plain"));
+  }
 }
 
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

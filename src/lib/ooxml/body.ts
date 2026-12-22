@@ -2,6 +2,7 @@ import type { Document, Element } from "@xmldom/xmldom";
 import type { ThemeFonts } from "./theme";
 import type { Numbering } from "./numbering";
 import type { WordStyles } from "./paragraphStyles";
+import type { WordBreakRules } from "./styles";
 import {
   W_NS,
   XML_NS,
@@ -198,6 +199,8 @@ export interface OoxmlDocument {
   /** The document's styles and lists (set by the caller from the package). */
   wordStyles?: WordStyles;
   numbering?: Numbering;
+  /** Each paragraph style's page-break rules ("" for the default style; see styleBreakRules). */
+  breakRules?: Record<string, WordBreakRules>;
 }
 
 /**

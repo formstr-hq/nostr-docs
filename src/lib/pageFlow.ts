@@ -132,3 +132,55 @@ export function flowBreaks(
   }
   return breaks;
 }
+
+/*
+ * A paragraph's page-break settings: the editor's own, kept on paragraphs and
+ * headings as attributes. Word's keepNext, keepLines, pageBreakBefore and
+ * widowControl are read into them on import and written from them on save;
+ * pages that never came from Word have them too.
+ */
+
+export const FLOW_RULES = ["keepWithNext", "keepLinesTogether", "pageBreakBefore", "widowControl"] as const;
+export type FlowRule = (typeof FLOW_RULES)[number];
+export type ParagraphFlow = Record<FlowRule, boolean>;
+
+/** How each setting is written in HTML (copy, paste, PDF and Word export). */
+export const FLOW_HTML: Record<FlowRule, string> = {
+  keepWithNext: "data-keep-with-next",
+  keepLinesTogether: "data-keep-lines-together",
+  // Not data-page-break-…: page break nodes are found by that name.
+  pageBreakBefore: "data-break-before",
+  widowControl: "data-widow-control",
+};
+
+/** The settings a paragraph has when it sets none: a heading keeps with the next block. */
+export function defaultFlow(heading: boolean): ParagraphFlow {
+  return { keepWithNext: heading, keepLinesTogether: false, pageBreakBefore: false, widowControl: true };
+}
+
+/** A paragraph's settings: each one its attributes set, else its kind's default. */
+export function paragraphFlow(attrs: Record<string, unknown> | null | undefined, heading: boolean): ParagraphFlow {
+  const flow = defaultFlow(heading);
+  for (const rule of FLOW_RULES) {
+    const value = attrs?.[rule];
+    if (typeof value === "boolean") flow[rule] = value;
+  }
+  return flow;
+}
+
+/** The attributes that store `flow`: only the settings that differ from the default. */
+export function flowAttrs(flow: Partial<ParagraphFlow>, heading: boolean): Partial<ParagraphFlow> {
+  const base = defaultFlow(heading);
+  const attrs: Partial<ParagraphFlow> = {};
+  for (const rule of FLOW_RULES) {
+    const value = flow[rule];
+    if (typeof value === "boolean" && value !== base[rule]) attrs[rule] = value;
+  }
+  return attrs;
+}
+
+/** A setting as an HTML attribute value, and back ("true"/"false"; anything else is unset). */
+export const flowToHtml = (value: unknown): string | undefined =>
+  typeof value === "boolean" ? String(value) : undefined;
+export const flowFromHtml = (value: string | null | undefined): boolean | null =>
+  value === "true" ? true : value === "false" ? false : null;

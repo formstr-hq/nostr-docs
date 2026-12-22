@@ -186,20 +186,6 @@ export const OoxmlDocAttrs = Extension.create({
         },
       },
       {
-        // Where Word lets the page break around this paragraph, where that
-        // differs from the editor's own rules (see Pagination). Not drawn, not
-        // saved back (the paragraph keeps its XML), and not carried to the
-        // new paragraph when one is split.
-        types: ["paragraph", "heading"],
-        attributes: {
-          wordBreak: {
-            default: null,
-            rendered: false,
-            keepOnSplit: false,
-          },
-        },
-      },
-      {
         types: ["paragraph", "heading"],
         attributes: {
           wordStyle: {

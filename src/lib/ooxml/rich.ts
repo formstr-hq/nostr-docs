@@ -8,7 +8,8 @@ import type {
 import { HORIZONTAL_LINE, isHorizontalLine } from "./rule";
 import { runFont, runFormatOf, runHalfPoints } from "./runFormat";
 import type { ThemeFonts } from "./theme";
-import { cssLineHeight, pPrBreakRules, type WordBreakRules } from "./styles";
+import { cssLineHeight, pPrBreakRules, wordFlow, type WordBreakRules } from "./styles";
+import { flowAttrs } from "../pageFlow";
 import type { WordTableLook } from "./tables";
 
 export function headingLevel(styleId: string | undefined): number | null {
@@ -25,14 +26,19 @@ export function headingLevel(styleId: string | undefined): number | null {
  * `ooxmlVersion`. Version 2 shows underline, strike, highlight/shading,
  * super/subscript and the run's own font and size as marks, and puts
  * paragraphs in the lists their styles give them (List Bullet, …), nested
- * and numbered as Word draws them. A page imported earlier has no version:
- * saving it reads the source as version 1 did.
+ * and numbered as Word draws them. Version 3 also reads each paragraph's
+ * page-break rules (keep with next, …) into the editor's own settings. A page
+ * imported earlier has no version: saving it reads the source as version 1 did.
  */
-export const OOXML_IMPORT_VERSION = 2;
+export const OOXML_IMPORT_VERSION = 3;
+/** The first version whose marks match Word exactly (see the writer). */
+export const OOXML_MARKS_VERSION = 2;
+/** The first version that read Word's page-break rules into the paragraphs. */
+export const OOXML_FLOW_VERSION = 3;
 
 /**
  * How runs become marks. `legacy`: as a page imported before
- * OOXML_IMPORT_VERSION 2 shows them. `theme`: the fonts a run may name.
+ * OOXML_MARKS_VERSION shows them. `theme`: the fonts a run may name.
  */
 export interface RunMarkOptions {
   legacy?: boolean;
@@ -44,20 +50,13 @@ export interface RunMarkOptions {
 }
 
 /**
- * Where the page may break around a paragraph (its style's rules, then its
- * own), kept only where they differ from the editor's own: a heading keeps
- * with the next paragraph, and every paragraph has widow control.
+ * The editor's page-break settings for a paragraph, as Word has them (its
+ * style's rules, then its own): only those that differ from the editor's
+ * defaults (a heading keeps with the next block, widow control is on).
  */
 function paragraphBreaks(paragraph: OoxmlParagraph, heading: boolean, options: RunMarkOptions) {
-  if (!options.paragraphBreaks) return undefined;
-  const rules = { ...options.paragraphBreaks(paragraph.styleId), ...pPrBreakRules(paragraph.pPrXml) };
-  const editor: Required<WordBreakRules> = { keepNext: heading, keepLines: false, pageBreakBefore: false, widowControl: true };
-  const differs: WordBreakRules = {};
-  for (const name of Object.keys(editor) as (keyof WordBreakRules)[]) {
-    const value = rules[name] ?? (name === "widowControl" ? true : false);
-    if (value !== editor[name]) differs[name] = value;
-  }
-  return Object.keys(differs).length > 0 ? differs : undefined;
+  if (!options.paragraphBreaks) return {};
+  return flowAttrs(wordFlow(options.paragraphBreaks(paragraph.styleId), pPrBreakRules(paragraph.pPrXml)), heading);
 }
 
 const pAttr = (tag: string | undefined, name: string) =>
@@ -233,14 +232,14 @@ export function paragraphNode(paragraph: OoxmlParagraph, options: RunMarkOptions
   // The Word style it is drawn in (see the page's Word style looks).
   const wordStyle = options.legacy ? undefined : paragraph.styleId;
   const own = options.legacy ? undefined : paragraphLayout(paragraph, options);
-  const breaks = options.legacy ? undefined : paragraphBreaks(paragraph, !!level, options);
+  const breaks = options.legacy ? {} : paragraphBreaks(paragraph, !!level, options);
   const attrs = {
     ...(level ? { level } : {}),
     ...(textAlign ? { textAlign } : {}),
     ...(wordStyle ? { wordStyle } : {}),
     ...(own?.indent ? { indent: own.indent } : {}),
     ...(own && Object.keys(own.layout).length > 0 ? { wordLayout: own.layout } : {}),
-    ...(breaks ? { wordBreak: breaks } : {}),
+    ...breaks,
   };
   return {
     type: level ? "heading" : "paragraph",

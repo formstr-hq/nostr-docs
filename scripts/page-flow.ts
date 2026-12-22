@@ -2,7 +2,7 @@
  * Page-break rules (src/lib/pageFlow): where a continuous flow of measured
  * lines is cut into pages. Run with `npm run test:page-flow`.
  */
-import { flowBreaks, type FlowBlock } from "../src/lib/pageFlow";
+import { flowAttrs, flowBreaks, flowFromHtml, flowToHtml, paragraphFlow, type FlowBlock } from "../src/lib/pageFlow";
 
 let failures = 0;
 function check(label: string, ok: boolean, detail = "") {
@@ -91,6 +91,16 @@ const show = (value: unknown) => JSON.stringify(value);
 }
 {
   check("an empty flow has no breaks", flowBreaks([], pages(100)).length === 0);
+}
+
+{
+  // A paragraph's own settings over its kind's defaults; only differences are stored.
+  const heading = paragraphFlow({ keepWithNext: false, pageBreakBefore: true, other: 1 }, true);
+  check("settings: own over default", show(heading) === show({ keepWithNext: false, keepLinesTogether: false, pageBreakBefore: true, widowControl: true }), show(heading));
+  check("settings: a heading keeps with next by default", paragraphFlow(null, true).keepWithNext && !paragraphFlow(null, false).keepWithNext);
+  const stored = flowAttrs({ keepWithNext: true, keepLinesTogether: false, widowControl: false }, true);
+  check("settings: only differences are stored", show(stored) === show({ widowControl: false }), show(stored));
+  check("settings: HTML values", flowToHtml(false) === "false" && flowToHtml(null) === undefined && flowFromHtml("true") === true && flowFromHtml("yes") === null);
 }
 
 console.log(failures ? `\n${failures} failed` : "\nall passed");

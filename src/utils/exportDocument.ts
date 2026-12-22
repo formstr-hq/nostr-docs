@@ -41,6 +41,7 @@ import {
   type SectionBands,
 } from "../lib/headerFooterDoc";
 import { pageSections, sectionLayout, type SectionSetup } from "../lib/sections";
+import { FLOW_HTML, FLOW_RULES, flowFromHtml, paragraphFlow } from "../lib/pageFlow";
 
 /** Optional extras for document exports. */
 export interface ExportOptions {
@@ -170,6 +171,13 @@ ${blockCssText("blockquote", layout.styles?.blockquote)}
         border: 0;
         margin: 0;
       }
+      /* Each paragraph's page-break settings (lib/pageFlow), as on screen. */
+      h1, h2, h3, h4, h5, h6, [${FLOW_HTML.keepWithNext}="true"] { break-after: avoid; page-break-after: avoid; }
+      [${FLOW_HTML.keepWithNext}="false"] { break-after: auto; page-break-after: auto; }
+      [${FLOW_HTML.keepLinesTogether}="true"] { break-inside: avoid; page-break-inside: avoid; }
+      [${FLOW_HTML.pageBreakBefore}="true"] { break-before: page; page-break-before: always; }
+      p, h1, h2, h3, h4, h5, h6 { orphans: 2; widows: 2; }
+      [${FLOW_HTML.widowControl}="false"] { orphans: 1; widows: 1; }
     }
   </style>
 </head>
@@ -562,6 +570,23 @@ function docxAlignment(value: "left" | "center" | "right" | "justify" | undefine
 }
 
 /**
+ * A block's page-break settings (lib/pageFlow) as Word paragraph properties,
+ * each written only where it isn't Word's default (off; widow control on).
+ */
+function docxFlow(el: Element, heading: boolean) {
+  const flow = paragraphFlow(
+    Object.fromEntries(FLOW_RULES.map((rule) => [rule, flowFromHtml(el.getAttribute(FLOW_HTML[rule]))])),
+    heading,
+  );
+  return {
+    ...(flow.keepWithNext ? { keepNext: true } : {}),
+    ...(flow.keepLinesTogether ? { keepLines: true } : {}),
+    ...(flow.pageBreakBefore ? { pageBreakBefore: true } : {}),
+    ...(flow.widowControl ? {} : { widowControl: false }),
+  };
+}
+
+/**
  * Parse HTML to DOCX Paragraph array, preserving structure, styles, and embedded images.
  * Handles heading levels, text formatting, colors, fonts, spacing, and base64 images.
  */
@@ -765,6 +790,7 @@ async function htmlToDocxParagraphs(html: string, layout?: PageLayout): Promise<
       paragraphs.push(
         new Paragraph({
           heading: headingLevels[level],
+          ...docxFlow(el, true),
           alignment: docxAlignment(style.alignment ?? blockStyle?.align),
           children: [
             new TextRun({
@@ -818,6 +844,7 @@ async function htmlToDocxParagraphs(html: string, layout?: PageLayout): Promise<
         paragraphs.push(
           new Paragraph({
             children,
+            ...docxFlow(el, false),
             alignment: docxAlignment(
               style.alignment ?? paragraphStyle?.align,
             ),
