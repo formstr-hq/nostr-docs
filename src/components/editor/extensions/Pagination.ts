@@ -460,6 +460,21 @@ function setStyle(element: HTMLElement, name: string, value: string) {
   if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value);
 }
 
+/**
+ * The blank space at the end of what comes before a gap: the space after the
+ * last paragraph (and the blocks it ends), which Word lets run into the
+ * bottom margin rather than push the text to the next page.
+ */
+function trailingSpace(outer: HTMLElement): number {
+  let space = 0;
+  for (let element = outer.previousElementSibling; element; element = element.lastElementChild) {
+    if (!(element instanceof HTMLElement) || element.matches(".pm-page-gap, .pm-page-gap-row")) break;
+    const style = getComputedStyle(element);
+    space += px(style.paddingBottom) + px(style.marginBottom);
+  }
+  return space;
+}
+
 /** Every page exactly a page tall: each gap fills its page, the sheet ends a page after the last. */
 function sizeGaps(view: EditorView) {
   const pages = Array.from(view.dom.querySelectorAll<HTMLElement>("[data-pages-page]")).filter(
@@ -494,7 +509,16 @@ function sizeGaps(view: EditorView) {
       const foot = root.querySelector<HTMLElement>(".pm-page-gap-foot");
       const sep = root.querySelector<HTMLElement>(".pm-page-gap-sep");
       if (!fill || !foot || !sep) continue;
-      const want = Math.max(0, pageTop + pageHeight - foot.offsetHeight - fill.getBoundingClientRect().top);
+      // Where the gap would start without being pulled up (see below).
+      const pulled = -px(root.style.marginTop);
+      let want = pageTop + pageHeight - foot.offsetHeight - (fill.getBoundingClientRect().top + pulled);
+      let pull = 0;
+      if (want < 0) {
+        // Only blank space after the page's last line may sit in the margin.
+        pull = Math.min(-want, trailingSpace((root.closest(".pm-page-gap-row") as HTMLElement | null) ?? root));
+        want = 0;
+      }
+      setStyle(root, "margin-top", pull > 0.5 ? `${-pull}px` : "0px");
       if (Math.abs(fill.offsetHeight - want) > 0.5) fill.style.height = `${want}px`;
       pageTop = sep.getBoundingClientRect().bottom;
     }
