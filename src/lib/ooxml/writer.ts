@@ -611,6 +611,15 @@ function writeParagraph(
     paragraph.styleId = undefined;
   } else if (!source) {
     paragraph.styleId = /<w:pStyle\b[^>]*w:val="([^"]+)"/.exec(paragraph.pPrXml ?? "")?.[1];
+    // The editor shows a new paragraph in the style it carries (a body style
+    // Enter kept, or none after a heading): Word gets that style.
+    const wanted = node.attrs?.wordStyle;
+    const known =
+      typeof wanted === "string" && wordStyles?.get(wanted)?.type === "paragraph" && !headingLevel(wanted) ? wanted : undefined;
+    if (exactMarks && node.type === "paragraph" && (known || !target.list)) {
+      setParagraphStyle(paragraph, known ?? null);
+      paragraph.styleId = known;
+    }
   }
 
   if (target.list && !/<w:numPr[\s>/]/.test(paragraph.pPrXml ?? "")) {

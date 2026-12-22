@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DEFAULT_PAGE_LAYOUT, normalizePageLayout } from "../src/lib/docLayout";
-import { cssLineHeight, documentDefaultsFromStyles } from "../src/lib/ooxml/styles";
+import { cssLineHeight, documentDefaultsFromStyles, styleLooks } from "../src/lib/ooxml/styles";
 import { docxToRichDocument } from "../src/lib/docxToDocument";
 import { applyListNumbering } from "../src/lib/ooxml/lists";
 import { numberingFromXml } from "../src/lib/ooxml/numbering";
@@ -1090,6 +1090,81 @@ for (const fixture of fixtures) {
     "and editing one keeps its list style",
     /<w:pStyle w:val="ListBullet"\/><\/w:pPr><w:r><w:t>Bullet one, edited/.test(legacyOut) && (legacyOut.match(/ListBullet/g) ?? []).length === 2,
     legacyOut,
+  );
+}
+
+{
+  console.log("\n== Word paragraph style looks ==");
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const stylesXml =
+    `<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/><w:sz w:val="24"/></w:rPr></w:rPrDefault>` +
+    '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading1"><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="360" w:after="80"/></w:pPr>' +
+    '<w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/><w:b/><w:color w:val="2F5496" w:themeColor="accent1" w:themeShade="BF"/><w:sz w:val="40"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Quiet"><w:basedOn w:val="Heading1"/><w:pPr><w:jc w:val="center"/><w:contextualSpacing/></w:pPr><w:rPr><w:b w:val="0"/><w:caps/><w:spacing w:val="20"/><w:color w:val="auto"/></w:rPr></w:style>' +
+    '<w:style w:type="character" w:styleId="Strong"><w:rPr><w:b/></w:rPr></w:style>' +
+    "</w:styles>";
+  const looks = styleLooks(stylesXml, { major: "Calibri Light", minor: "Calibri" }, ["Heading1", "Quiet", "Strong", "Missing"]);
+  check(
+    "a style's look comes through its chain from the document defaults",
+    JSON.stringify(looks.Heading1) ===
+      JSON.stringify({ fontFamily: "Calibri Light", fontSizePt: 20, bold: true, italic: false, caps: false, color: "#2F5496", spaceBeforePt: 18, spaceAfterPt: 4, lineHeight: 1.413, contextual: false }) &&
+      JSON.stringify(looks.Quiet) ===
+        JSON.stringify({ fontFamily: "Calibri Light", fontSizePt: 20, bold: false, italic: false, caps: true, spaceBeforePt: 18, spaceAfterPt: 4, lineHeight: 1.413, align: "center", letterSpacingPt: 1, contextual: true }) &&
+      !("Strong" in looks) &&
+      !("Missing" in looks),
+    JSON.stringify(looks),
+  );
+  const kept = normalizePageLayout({
+    ...DEFAULT_PAGE_LAYOUT,
+    word: { spaceBeforePt: 0, spaceAfterPt: 8, styles: { Heading1: looks.Heading1, 'Bad"Id': looks.Heading1, Quiet: { ...looks.Quiet, fontFamily: 'Ev"il;}', color: "red" } } },
+  });
+  check(
+    "the looks are kept with the page, and only safe ids and values",
+    JSON.stringify(kept.word?.styles?.Heading1) === JSON.stringify(looks.Heading1) &&
+      !kept.word?.styles?.['Bad"Id'] &&
+      kept.word?.styles?.Quiet.fontFamily === "Evil" &&
+      kept.word?.styles?.Quiet.color === undefined,
+    JSON.stringify(kept.word?.styles),
+  );
+
+  const styles = stylesFromXml(stylesXml);
+  const xml =
+    `<w:document ${NS}><w:body>` +
+    '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:pStyle w:val="Quiet"/></w:pPr><w:r><w:t>Quiet words</w:t></w:r></w:p>' +
+    "</w:body></w:document>";
+  const parse = () => {
+    const parsed = parseDocumentXml(xml);
+    parsed.wordStyles = styles;
+    parsed.numbering = new Map();
+    return parsed;
+  };
+  const doc = ooxmlToRichDocument(parse());
+  check(
+    "paragraphs carry the style they are drawn in",
+    doc.content?.[0]?.attrs?.wordStyle === "Heading1" && doc.content?.[1]?.attrs?.wordStyle === "Quiet",
+    JSON.stringify(doc.content?.map((node) => node.attrs)),
+  );
+  const save = (content: JSONContent[]) => {
+    const parsed = parse();
+    applyRichDocumentToOoxml(parsed, { type: "doc", attrs: doc.attrs, content });
+    return serializeDocumentXml(parsed);
+  };
+  check("an untouched styled page saves exactly", save(structuredClone(doc.content ?? [])) === xml);
+  // Enter at the end of each: after the heading the editor's new paragraph
+  // keeps the heading's style id (and shows as a plain one), after the body
+  // style it keeps that style.
+  const edited = structuredClone(doc.content ?? []);
+  edited.splice(1, 0, { type: "paragraph", attrs: { wordStyle: "Heading1" }, content: [{ type: "text", text: "After heading" }] });
+  edited.push({ type: "paragraph", attrs: { wordStyle: "Quiet" }, content: [{ type: "text", text: "More quiet" }] });
+  const out = save(edited);
+  check(
+    "a new paragraph gets the style it is shown in: none after a heading, the body style after one",
+    out.includes("<w:p><w:r><w:t>After heading</w:t></w:r></w:p>") &&
+      out.includes('<w:p><w:pPr><w:pStyle w:val="Quiet"/></w:pPr><w:r><w:t>More quiet</w:t></w:r></w:p>'),
+    out,
   );
 }
 

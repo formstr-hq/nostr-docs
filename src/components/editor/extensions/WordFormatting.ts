@@ -50,6 +50,19 @@ export const OoxmlDocAttrs = Extension.create({
           ooxmlVersion: { default: null, rendered: false },
         },
       },
+      {
+        // The Word paragraph style a paragraph is drawn in; the page's layout
+        // holds each style's look. Enter keeps it, as Word keeps a body style.
+        types: ["paragraph", "heading"],
+        attributes: {
+          wordStyle: {
+            default: null,
+            parseHTML: (element: HTMLElement) => element.getAttribute("data-word-style"),
+            renderHTML: (attributes: { wordStyle?: string | null }) =>
+              attributes.wordStyle ? { "data-word-style": attributes.wordStyle } : {},
+          },
+        },
+      },
     ];
   },
 });

@@ -144,7 +144,13 @@ export function paragraphNode(paragraph: OoxmlParagraph, options: RunMarkOptions
   const level = headingLevel(paragraph.styleId);
   const content = textFromRuns(paragraph.runs, options);
   const textAlign = paragraphAlign(paragraph.pPrXml);
-  const attrs = { ...(level ? { level } : {}), ...(textAlign ? { textAlign } : {}) };
+  // The Word style it is drawn in (see the page's Word style looks).
+  const wordStyle = options.legacy ? undefined : paragraph.styleId;
+  const attrs = {
+    ...(level ? { level } : {}),
+    ...(textAlign ? { textAlign } : {}),
+    ...(wordStyle ? { wordStyle } : {}),
+  };
   return {
     type: level ? "heading" : "paragraph",
     ...(Object.keys(attrs).length > 0 ? { attrs } : {}),

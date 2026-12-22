@@ -1,3 +1,4 @@
+import type { WordStyleLook } from "./ooxml/styles";
 import type { JSONContent } from "@tiptap/core";
 
 /**
@@ -125,6 +126,38 @@ export interface PageLayout {
 export interface WordPresentation {
   spaceBeforePt: number;
   spaceAfterPt: number;
+  /** The look of each Word paragraph style the page uses, by style id. */
+  styles?: Record<string, WordStyleLook>;
+}
+
+const STYLE_ID = /^[A-Za-z0-9_.-]{1,64}$/;
+const ALIGNS = new Set(["left", "center", "right", "justify"]);
+
+function normalizeWordStyles(input: unknown): Record<string, WordStyleLook> | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const out: Record<string, WordStyleLook> = {};
+  for (const [id, raw] of Object.entries(input as Record<string, Partial<WordStyleLook>>)) {
+    if (!STYLE_ID.test(id) || !raw || typeof raw !== "object") continue;
+    const font = typeof raw.fontFamily === "string" ? raw.fontFamily.replace(/["\\;<>{}]/g, "").trim().slice(0, 64) : "";
+    const color = typeof raw.color === "string" && /^#[0-9A-Fa-f]{6}$/.test(raw.color) ? raw.color : undefined;
+    out[id] = {
+      ...(font ? { fontFamily: font } : {}),
+      fontSizePt: clamp(Number(raw.fontSizePt), 1, 200, 11),
+      bold: raw.bold === true,
+      italic: raw.italic === true,
+      caps: raw.caps === true,
+      ...(color ? { color } : {}),
+      spaceBeforePt: clamp(Number(raw.spaceBeforePt), 0, 200, 0),
+      spaceAfterPt: clamp(Number(raw.spaceAfterPt), 0, 200, 0),
+      lineHeight: clamp(Number(raw.lineHeight), 0.5, 5, 1.2),
+      ...(typeof raw.align === "string" && ALIGNS.has(raw.align) ? { align: raw.align } : {}),
+      ...(Number.isFinite(Number(raw.letterSpacingPt)) && raw.letterSpacingPt
+        ? { letterSpacingPt: clamp(Number(raw.letterSpacingPt), -10, 20, 0) }
+        : {}),
+      contextual: raw.contextual === true,
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export const DEFAULT_STYLES: DocumentStyles = {
@@ -394,6 +427,7 @@ export function normalizePageLayout(input: unknown): PageLayout {
           word: {
             spaceBeforePt: clamp(Number(raw.word.spaceBeforePt), 0, 200, 0),
             spaceAfterPt: clamp(Number(raw.word.spaceAfterPt), 0, 200, 0),
+            ...(normalizeWordStyles(raw.word.styles) ? { styles: normalizeWordStyles(raw.word.styles) } : {}),
           },
         }
       : {}),

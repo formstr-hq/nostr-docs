@@ -12,10 +12,26 @@ import { isHorizontalLine } from "./ooxml/rule";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
 import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
 import { readThemeFonts } from "./ooxml/theme";
-import { cssLineHeight, readDocumentDefaults } from "./ooxml/styles";
+import { cssLineHeight, readDocumentDefaults, readStyleLooks } from "./ooxml/styles";
 import { readNumbering } from "./ooxml/numbering";
 import { readWordStyles } from "./ooxml/paragraphStyles";
 import { applyListNumbering } from "./ooxml/lists";
+
+/** The paragraph styles the body uses, other than the default one. */
+function usedParagraphStyles(parsed: OoxmlDocument): Set<string> {
+  const ids = new Set<string>();
+  const add = (paragraph: OoxmlParagraph) => {
+    if (paragraph.styleId) ids.add(paragraph.styleId);
+  };
+  for (const block of parsed.blocks) {
+    if (block.kind === "paragraph") add(block);
+    else if (block.kind === "table") block.rows.forEach((row) => row.cells.forEach((cell) => cell.paragraphs.forEach(add)));
+  }
+  for (const [id, style] of parsed.wordStyles ?? []) {
+    if (style.type === "paragraph" && /^Normal$/i.test(id)) ids.delete(id);
+  }
+  return ids;
+}
 
 /**
  * What the body's text needs from the rest of the package: the theme's fonts,
@@ -37,7 +53,7 @@ import {
 import { sectionLayout, setupDiff, type SectionSetup } from "./sections";
 import { importHeaderFooters, type BandSource } from "./ooxml/headerFooter";
 import { writeSectionsToPackage, type BandForExport } from "./ooxml/headerFooterWriter";
-import type { OoxmlDocument } from "./ooxml/body";
+import type { OoxmlDocument, OoxmlParagraph } from "./ooxml/body";
 import { fetchEncryptedBytes } from "./encryptedBlob";
 import { dataUrlToBytes } from "./base64";
 import { PAGE_FOOTER, PAGE_HEADER, type BandVariant } from "./headerFooterDoc";
@@ -146,7 +162,11 @@ export async function docxToRichDocument(
     ...(defaults.fontFamily ? { fontFamily: defaults.fontFamily } : {}),
     fontSizePt: defaults.fontSizePt,
     lineHeight: Math.max(1, cssLineHeight(defaults.line, defaults.fontFamily, defaults.fontSizePt)),
-    word: { spaceBeforePt: defaults.spaceBeforePt, spaceAfterPt: defaults.spaceAfterPt },
+    word: {
+      spaceBeforePt: defaults.spaceBeforePt,
+      spaceAfterPt: defaults.spaceAfterPt,
+      styles: await readStyleLooks(pkg, parsed.themeFonts ?? {}, usedParagraphStyles(parsed)),
+    },
   };
 
   const rawBlocks = countRawBlocks(doc);

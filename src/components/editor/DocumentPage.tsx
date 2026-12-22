@@ -1,7 +1,10 @@
 import React from "react";
 import { Box, useTheme } from "@mui/material";
+import { headingLevel } from "../../lib/ooxml/rich";
 import {
   blockStyleToCss,
+  cssFontFamily,
+  type WordPresentation,
   getBaseTypography,
   getPageDimensions,
   type PageLayout,
@@ -61,7 +64,47 @@ function wordSpacing(word: NonNullable<PageLayout["word"]>) {
     "&& li > p, && td p, && th p": { paddingTop: 0, paddingBottom: 0 },
     // Word's Hyperlink style; a colour the document sets on the text wins.
     "&& a": { color: "#0563C1" },
+    ...wordStyleRules(word.styles ?? {}),
+    // In lists and table cells, as for plain paragraphs, no space around items.
+    "&& li > p[data-word-style], && td p[data-word-style], && th p[data-word-style]": {
+      paddingTop: 0,
+      paddingBottom: 0,
+    },
   };
+}
+
+/**
+ * One rule per Word paragraph style, on the element the import gives that
+ * style (Title and Heading N on headings, the rest on paragraphs), so a
+ * heading made a paragraph in the editor stops looking like one.
+ */
+function wordStyleRules(styles: NonNullable<WordPresentation["styles"]>) {
+  const rules: Record<string, Record<string, string | number>> = {};
+  for (const [id, look] of Object.entries(styles)) {
+    const level = headingLevel(id);
+    const element = level ? `h${level}` : "p";
+    const self = `${element}[data-word-style="${id}"]`;
+    rules[`&& ${self}`] = {
+      ...(look.fontFamily ? { fontFamily: cssFontFamily(look.fontFamily) } : {}),
+      fontSize: `${look.fontSizePt}pt`,
+      fontWeight: look.bold ? 700 : 400,
+      fontStyle: look.italic ? "italic" : "normal",
+      textTransform: look.caps ? "uppercase" : "none",
+      color: look.color ?? "inherit",
+      lineHeight: look.lineHeight,
+      letterSpacing: look.letterSpacingPt ? `${look.letterSpacingPt}pt` : "normal",
+      ...(look.align ? { textAlign: look.align } : {}),
+      margin: 0,
+      paddingTop: `${look.spaceBeforePt}pt`,
+      paddingBottom: `${look.spaceAfterPt}pt`,
+    };
+    if (look.contextual) {
+      // Word leaves out the space between two paragraphs of this style.
+      rules[`&& ${self} + ${self}`] = { paddingTop: 0 };
+      rules[`&& ${self}:has(+ ${self})`] = { paddingBottom: 0 };
+    }
+  }
+  return rules;
 }
 
 export function DocumentPage({
