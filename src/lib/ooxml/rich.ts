@@ -19,16 +19,18 @@ export function headingLevel(styleId: string | undefined): number | null {
 }
 
 /**
- * Which character formatting the import shows as marks. Version 2 adds
- * underline, strike, highlight/shading, super/subscript and the run's own
- * font and size; a page imported earlier (no `ooxmlMarks` on its doc) was
- * made with version 1.
+ * How an import reads a Word document, stored on the page's doc as
+ * `ooxmlVersion`. Version 2 shows underline, strike, highlight/shading,
+ * super/subscript and the run's own font and size as marks, and puts
+ * paragraphs in the lists their styles give them (List Bullet, …), nested
+ * and numbered as Word draws them. A page imported earlier has no version:
+ * saving it reads the source as version 1 did.
  */
-export const OOXML_MARKS_VERSION = 2;
+export const OOXML_IMPORT_VERSION = 2;
 
 /**
  * How runs become marks. `legacy`: as a page imported before
- * OOXML_MARKS_VERSION 2 shows them. `theme`: the fonts a run may name.
+ * OOXML_IMPORT_VERSION 2 shows them. `theme`: the fonts a run may name.
  */
 export interface RunMarkOptions {
   legacy?: boolean;
@@ -150,14 +152,76 @@ export function paragraphNode(paragraph: OoxmlParagraph, options: RunMarkOptions
   };
 }
 
-function listNode(paragraphs: OoxmlParagraph[], options: RunMarkOptions): JSONContent {
-  return {
-    type: "bulletList",
-    content: paragraphs.map((paragraph) => ({
+/** Word's number formats that an HTML list can draw. */
+const LIST_TYPE: Record<string, string> = {
+  lowerLetter: "a",
+  upperLetter: "A",
+  lowerRoman: "i",
+  upperRoman: "I",
+};
+
+/**
+ * Word's numbering continues through a list (numId) wherever its items are,
+ * and a level restarts under each new item of the level above it.
+ */
+export type ListCounters = Map<string, number>;
+
+/**
+ * Consecutive list paragraphs as editor lists: nested by level, bullets or
+ * numbers as each level is written, numbered lists starting where Word's
+ * count is. Paragraphs without `list` (numbering read from the paragraph
+ * alone) make one flat bullet list, as pages imported earlier show them.
+ */
+function listNodes(
+  paragraphs: OoxmlParagraph[],
+  options: RunMarkOptions,
+  counters: ListCounters,
+  formats: (numId: string, ilvl: number) => string | undefined,
+): JSONContent[] {
+  const out: JSONContent[] = [];
+  const stack: { level: number; ordered: boolean; numId?: string; node: JSONContent }[] = [];
+  for (const paragraph of paragraphs) {
+    // Nesting follows where Word draws each item: a deeper indent is a list
+    // inside the item above, whether it is a deeper level or another list
+    // (List Number 2 under List Number).
+    const level = paragraph.list?.indent ?? 0;
+    const ordered = !!paragraph.list?.ordered;
+    const numId = paragraph.list?.numId;
+    let number = 1;
+    if (paragraph.list) {
+      const { numId, ilvl, start } = paragraph.list;
+      for (const key of [...counters.keys()]) {
+        const [id, deeper] = key.split(":");
+        if (id === numId && Number(deeper) > ilvl) counters.delete(key);
+      }
+      const key = `${numId}:${ilvl}`;
+      number = (counters.get(key) ?? start - 1) + 1;
+      counters.set(key, number);
+    }
+    while (stack.length > 0 && stack[stack.length - 1].level > level) stack.pop();
+    const top = stack[stack.length - 1];
+    if (top && top.level === level && (top.ordered !== ordered || top.numId !== numId)) stack.pop();
+    if (!stack.length || stack[stack.length - 1].level < level) {
+      const format = paragraph.list ? formats(paragraph.list.numId, paragraph.list.ilvl) : undefined;
+      const node: JSONContent = ordered
+        ? {
+            type: "orderedList",
+            attrs: { start: number, ...(format && LIST_TYPE[format] ? { type: LIST_TYPE[format] } : {}) },
+            content: [],
+          }
+        : { type: "bulletList", content: [] };
+      const parent = stack[stack.length - 1];
+      const parentItem = parent?.node.content?.at(-1);
+      if (parentItem) parentItem.content!.push(node);
+      else out.push(node);
+      stack.push({ level, ordered, numId, node });
+    }
+    stack[stack.length - 1].node.content!.push({
       type: "listItem",
       content: [paragraphNode(paragraph, options)],
-    })),
-  };
+    });
+  }
+  return out;
 }
 
 function tableNode(table: OoxmlTable, options: RunMarkOptions): JSONContent {
@@ -241,6 +305,8 @@ export function ooxmlToRichDocument(
 ): JSONContent {
   const content: JSONContent[] = [];
   const marks: RunMarkOptions = { theme: parsed.themeFonts };
+  const counters: ListCounters = new Map();
+  const formatOf = (numId: string, ilvl: number) => parsed.numbering?.get(numId)?.get(ilvl)?.format;
   let index = 0;
   let sectionBreaks = 0;
 
@@ -292,7 +358,7 @@ export function ooxmlToRichDocument(
         list.push(next);
         index += 1;
       }
-      content.push(listNode(list, marks));
+      content.push(...listNodes(list, marks, counters, formatOf));
       continue;
     }
 
@@ -312,7 +378,7 @@ export function ooxmlToRichDocument(
   numberNotes(content, options.noteText);
   return {
     type: "doc",
-    attrs: { ooxmlMarks: OOXML_MARKS_VERSION },
+    attrs: { ooxmlVersion: OOXML_IMPORT_VERSION },
     content: content.length > 0 ? content : [{ type: "paragraph" }],
   };
 }

@@ -7,7 +7,7 @@ import {
   type OoxmlRun,
   type OoxmlTable,
 } from "./body";
-import { OOXML_MARKS_VERSION, headingLevel, paragraphNode } from "./rich";
+import { OOXML_IMPORT_VERSION, headingLevel, paragraphNode } from "./rich";
 import { alignBlocks } from "./align";
 import {
   backgroundXml,
@@ -18,16 +18,26 @@ import {
   type VerticalAlign,
 } from "./runFormat";
 import type { ThemeFonts } from "./theme";
+import { applyListNumbering } from "./lists";
+import { styleNumbering, type WordStyles } from "./paragraphStyles";
 
 /**
  * Whether the page being written shows underline, strike, highlight,
  * super/subscript and run fonts and sizes as marks (imported with
- * OOXML_MARKS_VERSION 2), so a mark taken away takes the property away; and
+ * OOXML_IMPORT_VERSION 2), so a mark taken away takes the property away; and
  * the theme fonts runs may name. Set for the length of one
  * applyRichDocumentToOoxml call.
  */
 let exactMarks = false;
 let themeFonts: ThemeFonts | undefined;
+let wordStyles: WordStyles | undefined;
+
+/** Whether a paragraph style puts its paragraphs in a list. */
+function styleNumbers(styleId: string | undefined): boolean {
+  if (!exactMarks || !wordStyles) return false;
+  const { numId } = styleNumbering(wordStyles, styleId);
+  return !!numId && numId !== "0";
+}
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -615,8 +625,14 @@ function writeParagraph(
     }
   } else if (!target.list && source?.numbered && !context.inCell) {
     paragraph.pPrXml = setPPr(paragraph.pPrXml, "numPr", null);
+    // A list style (List Bullet, …) numbers its paragraphs by itself.
+    if (styleNumbers(paragraph.styleId)) {
+      setParagraphStyle(paragraph, null);
+      paragraph.styleId = undefined;
+    }
   }
-  paragraph.numbered = target.list && /<w:numPr[\s>/]/.test(paragraph.pPrXml ?? "");
+  paragraph.numbered =
+    target.list && (/<w:numPr[\s>/]/.test(paragraph.pPrXml ?? "") || styleNumbers(paragraph.styleId));
 
   const align = node.attrs?.textAlign;
   if (align === "center" || align === "right" || align === "justify") {
@@ -738,13 +754,19 @@ export function applyRichDocumentToOoxml(
   parsed: OoxmlDocument,
   rich: JSONContent,
 ): void {
-  exactMarks = Number(rich.attrs?.ooxmlMarks) >= OOXML_MARKS_VERSION;
+  exactMarks = Number(rich.attrs?.ooxmlVersion) >= OOXML_IMPORT_VERSION;
   themeFonts = parsed.themeFonts;
+  wordStyles = parsed.wordStyles;
+  // Read the source's lists the way the page's import read them.
+  if (exactMarks && parsed.wordStyles && parsed.numbering) {
+    applyListNumbering(parsed, parsed.wordStyles, parsed.numbering);
+  }
   try {
     applyBlocks(parsed, rich);
   } finally {
     exactMarks = false;
     themeFonts = undefined;
+    wordStyles = undefined;
   }
 }
 

@@ -13,6 +13,20 @@ import { applyRichDocumentToOoxml } from "./ooxml/writer";
 import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
 import { readThemeFonts } from "./ooxml/theme";
 import { cssLineHeight, readDocumentDefaults } from "./ooxml/styles";
+import { readNumbering } from "./ooxml/numbering";
+import { readWordStyles } from "./ooxml/paragraphStyles";
+import { applyListNumbering } from "./ooxml/lists";
+
+/**
+ * What the body's text needs from the rest of the package: the theme's fonts,
+ * the styles and the lists. Import and export read the same, so an untouched
+ * paragraph is recognised as untouched.
+ */
+async function readPackageStyles(parsed: OoxmlDocument, pkg: DocxPackage): Promise<void> {
+  parsed.themeFonts = await readThemeFonts(pkg);
+  parsed.wordStyles = await readWordStyles(pkg);
+  parsed.numbering = await readNumbering(pkg);
+}
 import {
   allSectionElements,
   applyLayoutToSection,
@@ -75,7 +89,8 @@ export async function docxToRichDocument(
   const pkg = await DocxPackage.load(data);
   const documentXml = await pkg.text("word/document.xml");
   const parsed = parseDocumentXml(documentXml, await bodyLinks(pkg));
-  parsed.themeFonts = await readThemeFonts(pkg);
+  await readPackageStyles(parsed, pkg);
+  applyListNumbering(parsed, parsed.wordStyles!, parsed.numbering!);
   await resolveImageBlocks(parsed, pkg);
   // Sections: the first section's page setup is the document layout; later
   // sections store what differs (see lib/sections).
@@ -125,7 +140,7 @@ export async function docxToRichDocument(
     });
   // A plain paragraph as Word draws it: the document's own font, size, line
   // spacing and space around it, shown on Word's white paper.
-  const defaults = await readDocumentDefaults(pkg, parsed.themeFonts);
+  const defaults = await readDocumentDefaults(pkg, parsed.themeFonts ?? {});
   const layout: PageLayout = {
     ...pageSetup,
     ...(defaults.fontFamily ? { fontFamily: defaults.fontFamily } : {}),
@@ -251,7 +266,7 @@ export async function richDocumentToDocxBlob(
 ): Promise<Blob> {
   const pkg = await DocxPackage.load(base64ToBytes(packageBase64));
   const parsed = parseDocumentXml(await pkg.text("word/document.xml"), await bodyLinks(pkg));
-  parsed.themeFonts = await readThemeFonts(pkg);
+  await readPackageStyles(parsed, pkg);
   applyRichDocumentToOoxml(parsed, await embedNewImages(pkg, doc, loadBandImage));
   // Each section's page setup goes into the sectPr that ends it.
   const starts = sectionStartsOf(doc);

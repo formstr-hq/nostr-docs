@@ -1,5 +1,7 @@
 import type { Document, Element } from "@xmldom/xmldom";
 import type { ThemeFonts } from "./theme";
+import type { Numbering } from "./numbering";
+import type { WordStyles } from "./paragraphStyles";
 import {
   W_NS,
   XML_NS,
@@ -121,6 +123,12 @@ export interface OoxmlParagraph {
   styleId?: string;
   /** True when the paragraph carries Word list numbering. */
   numbered?: boolean;
+  /**
+   * The list Word shows it in, from its own numbering or its style's (set by
+   * applyListNumbering): which list and level, numbers or bullets, the level's
+   * first number, and whether only the style puts it there.
+   */
+  list?: { numId: string; ilvl: number; ordered: boolean; start: number; viaStyle: boolean; indent: number };
   /** Bookmarks in the paragraph, kept (around its text) when it is rewritten. */
   bookmarkStarts?: string;
   bookmarkEnds?: string;
@@ -187,6 +195,9 @@ export interface OoxmlDocument {
   prolog?: string;
   /** The theme's fonts, for runs that name one (set by the caller from the package). */
   themeFonts?: ThemeFonts;
+  /** The document's styles and lists (set by the caller from the package). */
+  wordStyles?: WordStyles;
+  numbering?: Numbering;
 }
 
 /**

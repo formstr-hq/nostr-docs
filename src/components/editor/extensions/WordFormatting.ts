@@ -36,8 +36,8 @@ export const VerticalAlign = Extension.create({
 
 /**
  * Document-level facts about a page imported from Word, kept with its
- * content: `ooxmlMarks` is the version of the formatting it shows as marks
- * (see OOXML_MARKS_VERSION), so saving back knows which properties it owns.
+ * content: `ooxmlVersion` is how the import read it (see OOXML_IMPORT_VERSION),
+ * so saving back reads the source the same way and knows what it owns.
  */
 export const OoxmlDocAttrs = Extension.create({
   name: "ooxmlDocAttrs",
@@ -47,7 +47,7 @@ export const OoxmlDocAttrs = Extension.create({
       {
         types: ["doc"],
         attributes: {
-          ooxmlMarks: { default: null, rendered: false },
+          ooxmlVersion: { default: null, rendered: false },
         },
       },
     ];

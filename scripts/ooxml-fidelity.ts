@@ -3,6 +3,9 @@ import { basename, join } from "node:path";
 import { DEFAULT_PAGE_LAYOUT, normalizePageLayout } from "../src/lib/docLayout";
 import { cssLineHeight, documentDefaultsFromStyles } from "../src/lib/ooxml/styles";
 import { docxToRichDocument } from "../src/lib/docxToDocument";
+import { applyListNumbering } from "../src/lib/ooxml/lists";
+import { numberingFromXml } from "../src/lib/ooxml/numbering";
+import { stylesFromXml } from "../src/lib/ooxml/paragraphStyles";
 import { parseXml } from "../src/lib/ooxml/xml";
 import { bandText } from "../src/lib/headerFooterDoc";
 import { importHeaderFooters } from "../src/lib/ooxml/headerFooter";
@@ -789,7 +792,7 @@ for (const fixture of fixtures) {
       .join(",");
   check(
     "Word's character formatting shows as marks",
-    doc.attrs?.ooxmlMarks === 2 &&
+    doc.attrs?.ooxmlVersion === 2 &&
       style(0) === "underline" &&
       style(1) === "strike" &&
       style(2) === '{"backgroundColor":"#FFFF00"}' &&
@@ -989,6 +992,104 @@ for (const fixture of fixtures) {
     "an imported document carries its own typography and Word's spacing",
     !!imported.layout.word && imported.layout.fontSizePt > 0 && imported.layout.lineHeight >= 1,
     JSON.stringify({ font: imported.layout.fontFamily, size: imported.layout.fontSizePt, line: imported.layout.lineHeight, word: imported.layout.word }),
+  );
+}
+
+{
+  console.log("\n== lists from Word styles and numbering ==");
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const stylesXml =
+    `<w:styles ${NS}>` +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="ListBullet"><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="ListNumber"><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="ListNumber2"><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style>' +
+    "</w:styles>";
+  const level = (format: string, left: number) => `<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="${format}"/><w:pPr><w:ind w:left="${left}" w:hanging="360"/></w:pPr></w:lvl>`;
+  const numberingXml =
+    `<w:numbering ${NS}>` +
+    `<w:abstractNum w:abstractNumId="0">${level("bullet", 360)}</w:abstractNum>` +
+    `<w:abstractNum w:abstractNumId="1">${level("decimal", 360)}</w:abstractNum>` +
+    `<w:abstractNum w:abstractNumId="2">${level("lowerLetter", 720)}</w:abstractNum>` +
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>' +
+    "</w:numbering>";
+  const p = (style: string, text: string, extra = "") =>
+    `<w:p>${style || extra ? `<w:pPr>${style ? `<w:pStyle w:val="${style}"/>` : ""}${extra}</w:pPr>` : ""}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const xml =
+    `<w:document ${NS}><w:body>` +
+    p("ListBullet", "Bullet one") +
+    p("ListBullet", "Bullet two") +
+    p("ListNumber", "Number one") +
+    p("ListNumber2", "Letter a") +
+    p("ListNumber", "Number two") +
+    p("ListNumber", "Not listed", '<w:numPr><w:numId w:val="0"/></w:numPr>') +
+    p("ListNumber", "Number three") +
+    p("", "After") +
+    "</w:body></w:document>";
+  const styles = stylesFromXml(stylesXml);
+  const numbering = numberingFromXml(numberingXml);
+  const parse = () => {
+    const parsed = parseDocumentXml(xml);
+    parsed.wordStyles = styles;
+    parsed.numbering = numbering;
+    return parsed;
+  };
+  const imported = parse();
+  applyListNumbering(imported, styles, numbering);
+  const doc = ooxmlToRichDocument(imported);
+  const shape = (nodes: JSONContent[] = []): string =>
+    nodes
+      .map((node) =>
+        node.type === "bulletList" || node.type === "orderedList"
+          ? `${node.type}${node.attrs?.start && node.attrs.start !== 1 ? `@${node.attrs.start}` : ""}${node.attrs?.type ? `:${node.attrs.type}` : ""}[${shape(node.content)}]`
+          : node.type === "listItem"
+            ? `(${shape(node.content)})`
+            : node.type === "paragraph"
+              ? (node.content ?? []).map((child) => child.text).join("")
+              : node.type ?? "",
+      )
+      .join(",");
+  const expected =
+    "bulletList[(Bullet one),(Bullet two)],orderedList[(Number one,orderedList:a[(Letter a)]),(Number two)],Not listed,orderedList@3[(Number three)],After";
+  check("style lists: bullets or numbers, nested by indent, numId 0 and continued numbering", shape(doc.content) === expected, shape(doc.content));
+
+  const save = (content: JSONContent[], attrs = doc.attrs) => {
+    const parsed = parse();
+    applyRichDocumentToOoxml(parsed, { type: "doc", attrs, content });
+    return serializeDocumentXml(parsed);
+  };
+  check("an untouched page with style lists saves exactly", save(structuredClone(doc.content ?? [])) === xml);
+
+  // Bullet two leaves the list; a new item follows Number two.
+  const edited = structuredClone(doc.content ?? []);
+  const bullets = edited[0];
+  const moved = bullets.content!.pop()!.content![0];
+  edited.splice(1, 0, moved);
+  const numbers = edited[2];
+  numbers.content!.push({ type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "Number new" }] }] });
+  const out = save(edited);
+  check(
+    "a style list item made a paragraph loses the list style; a new item gets it",
+    out.includes("<w:p><w:r><w:t>Bullet two</w:t></w:r></w:p>") &&
+      /<w:pStyle w:val="ListNumber"\/><\/w:pPr><w:r><w:t>Number new<\/w:t>/.test(out),
+    out,
+  );
+
+  // Pages imported before style lists showed these as plain paragraphs.
+  const legacyDoc = ooxmlToRichDocument(parseDocumentXml(xml));
+  const legacySave = (content: JSONContent[]) => {
+    const parsed = parse();
+    applyRichDocumentToOoxml(parsed, { type: "doc", content });
+    return serializeDocumentXml(parsed);
+  };
+  check("an older page saves exactly when untouched", legacySave(structuredClone(legacyDoc.content ?? [])) === xml);
+  const legacyEdited = structuredClone(legacyDoc.content ?? []);
+  legacyEdited[0].content![0].text = "Bullet one, edited";
+  const legacyOut = legacySave(legacyEdited);
+  check(
+    "and editing one keeps its list style",
+    /<w:pStyle w:val="ListBullet"\/><\/w:pPr><w:r><w:t>Bullet one, edited/.test(legacyOut) && (legacyOut.match(/ListBullet/g) ?? []).length === 2,
+    legacyOut,
   );
 }
 
