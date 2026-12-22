@@ -573,3 +573,45 @@
 .ooxml-break[data-break="column"]::after {
   content: "Column break";
 }
+
+/* Pages a sheet's text runs over (extensions/Pagination): the gap drawn at
+   each break holds the rest of the page, its footer, the space between pages
+   and the next page's header. Hidden while the text is measured. */
+.pm-page-gap {
+  display: block;
+  box-sizing: border-box;
+  cursor: default;
+  user-select: none;
+  text-indent: 0;
+  text-align: left;
+  white-space: normal;
+}
+.pm-page-gap-foot,
+.pm-page-gap-head {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+.pm-page-gap-foot { justify-content: flex-end; }
+.pm-page-gap-sep {
+  height: 32px;
+  background: var(--page-canvas, #ededed);
+  /* Covers the sheet's own shadow at the sides, shades the page edges. */
+  box-shadow:
+    -48px 0 0 var(--page-canvas, #ededed),
+    48px 0 0 var(--page-canvas, #ededed),
+    inset 0 9px 9px -9px rgba(15, 23, 42, 0.16),
+    inset 0 -9px 9px -9px rgba(15, 23, 42, 0.16);
+}
+.pm-page-gap-row > td {
+  padding: 0 !important;
+  border: none !important;
+  background: none !important;
+}
+.pm-paginating .pm-page-gap,
+.pm-paginating .pm-page-gap-row,
+.pm-paginating .pm-page-repeat {
+  display: none !important;
+}
+.tiptap .tableWrapper:has(.pm-page-gap-row) { overflow: visible; }

@@ -79,6 +79,7 @@ import { OoxmlBlock } from "./extensions/OoxmlBlock";
 import { OoxmlInline } from "./extensions/OoxmlInline";
 import { OoxmlImage } from "./extensions/OoxmlImage";
 import { Page } from "./extensions/Page";
+import { Pagination, sheetGapCounts } from "./extensions/Pagination";
 import { unwrapPages, wrapInPages } from "./pageSheets";
 import { EncryptedFileNode } from "./extensions/EncryptedFileNode";
 import { CommentHighlight } from "./extensions/CommentHighlight";
@@ -1228,6 +1229,7 @@ Date: ${date} · Mood: ____
       OoxmlInline,
       OoxmlImage,
       Page,
+      Pagination,
       PageHeaderFooter,
       // Band content (three-column rows, page fields, source info) lives in
       // this document as children of the header/footer nodes.
@@ -1686,8 +1688,8 @@ Date: ${date} · Mood: ____
         e
           ? {
               sections: bandsFromEditorDoc(e.state.doc),
-              pageCount: pageCountOf(e.state.doc),
-              starts: pageSectionStarts(e.state.doc),
+              pageCount: pageCountOf(e.state.doc, sheetGapCounts(e.state)),
+              starts: pageSectionStarts(e.state.doc, sheetGapCounts(e.state)),
             }
           : null,
     }) ?? { sections: [] as SectionBands, pageCount: 1, starts: [null] as unknown[] };

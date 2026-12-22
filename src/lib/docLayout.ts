@@ -496,6 +496,17 @@ export function extractLegacyLayout(plaintext: string): {
 }
 
 /** Physical + CSS-pixel page dimensions for the given layout (96dpi). */
+/** A fixed page's margins in px, as its padding and its bands use them. */
+export function fixedPageMargins(layout: PageLayout) {
+  const margin = (inches: number) => `${Math.max(0, Math.round(inches * 96))}px`;
+  return {
+    top: margin(layout.margins.top),
+    right: margin(layout.margins.right),
+    bottom: margin(layout.margins.bottom),
+    left: margin(layout.margins.left),
+  };
+}
+
 export function getPageDimensions(layout: PageLayout): PageDimensions {
   const base = PAGE_SIZES[layout.pageSize] ?? PAGE_SIZES.A4;
   const landscape = layout.orientation === "landscape";

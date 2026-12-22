@@ -1,14 +1,26 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Node, mergeAttributes } from "@tiptap/core";
 import {
   NodeViewContent,
   NodeViewWrapper,
   ReactNodeViewRenderer,
+  useEditorState,
   type NodeViewProps,
 } from "@tiptap/react";
+import type { EditorState } from "@tiptap/pm/state";
 import { DocumentPage } from "../DocumentPage";
-import type { PageLayout } from "../../../lib/docLayout";
+import { HeaderFooterBand } from "../HeaderFooterBand";
+import { fixedPageMargins, type PageLayout } from "../../../lib/docLayout";
 import { pageSections, sectionLayout } from "../../../lib/sections";
+import {
+  gapSlot,
+  repaginate,
+  resizePageGaps,
+  sheetGapCounts,
+  sheetGaps,
+  type PlacedGap,
+} from "./Pagination";
 
 type PageCanvasState = {
   layout: PageLayout;
@@ -30,36 +42,99 @@ export function PageCanvasProvider({
 }
 
 /**
- * This page's position: page and section numbers, whether it starts its
- * section, and its section's settings chain (for the page setup).
+ * This sheet's position: the numbers of the pages it runs over (a sheet's
+ * text can fill several, see ./Pagination), its section and whether it starts
+ * it, its section's settings chain (for the page setup) and its page gaps.
  */
-function pagePlacement({ editor, getPos }: NodeViewProps) {
+function pagePlacement(state: EditorState, pos: number | undefined) {
   const starts: unknown[] = [];
   let index = 0;
-  let pos: number | undefined;
-  try {
-    const value = getPos();
-    pos = typeof value === "number" ? value : undefined;
-  } catch {
-    pos = undefined;
-  }
-  editor.state.doc.forEach((child, offset) => {
+  state.doc.forEach((child, offset) => {
     if (child.type.name !== "page") return;
     if (pos !== undefined && offset < pos) index += 1;
     starts.push(child.attrs.section ?? null);
   });
-  const { pages, setups, sectionPageCounts } = pageSections(starts.length > 0 ? starts : [null]);
-  const page = pages[Math.min(index, pages.length - 1)];
+  // Every page each sheet runs over, in order: only a sheet's first can start a section.
+  const gapCounts = sheetGapCounts(state);
+  const pageStarts: unknown[] = [];
+  let first = 0;
+  (starts.length > 0 ? starts : [null]).forEach((start, sheet) => {
+    if (sheet < index) first += 1 + (gapCounts[sheet] ?? 0);
+    pageStarts.push(start);
+    for (let extra = 0; extra < (gapCounts[sheet] ?? 0); extra += 1) pageStarts.push(null);
+  });
+  const { pages, setups, sectionPageCounts } = pageSections(pageStarts);
+  const page = pages[Math.min(first, pages.length - 1)];
+  const gaps = sheetGaps(state, index);
   return {
     ...page,
+    lastPageIndex: page.pageIndex + gaps.length,
     setups,
     sectionPageCount: sectionPageCounts[page.sectionIndex],
+    gaps,
   };
+}
+
+function nodePos(getPos: NodeViewProps["getPos"]): number | undefined {
+  try {
+    const value = getPos();
+    return typeof value === "number" ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The footer ending one page and the header starting the next, drawn in their page gap. */
+function PageGapBands({
+  props,
+  gap,
+  layout,
+  pageIndex,
+  sectionIndex,
+  firstInSection,
+  sectionPageCount,
+}: {
+  props: NodeViewProps;
+  gap: PlacedGap;
+  layout: PageLayout;
+  pageIndex: number;
+  sectionIndex: number;
+  firstInSection: boolean;
+  sectionPageCount: number;
+}) {
+  const slot = gapSlot(props.editor.view, gap.key, gap.kind);
+  const marginSx = fixedPageMargins(layout);
+  const shared = { sectionIndex, sectionPageCount, marginSx, word: !!layout.word };
+  return (
+    <>
+      {createPortal(
+        <HeaderFooterBand band="footer" pageIndex={pageIndex} firstInSection={firstInSection} {...shared} />,
+        slot.foot,
+      )}
+      {createPortal(
+        <HeaderFooterBand band="header" pageIndex={pageIndex + 1} firstInSection={false} {...shared} />,
+        slot.head,
+      )}
+    </>
+  );
 }
 
 function PageNodeView(props: NodeViewProps) {
   const canvas = useContext(PageCanvasContext);
-  const placement = pagePlacement(props);
+  const placement = useEditorState({
+    editor: props.editor,
+    selector: ({ editor }) => pagePlacement(editor.state, nodePos(props.getPos)),
+  });
+  const view = props.editor.view;
+  const fixed = canvas?.layout.canvasType === "page" && canvas.viewMode === "fixed";
+  // A new page size or view mode changes where pages break; drawn bands
+  // change how tall the gaps must be.
+  useLayoutEffect(() => {
+    repaginate(view);
+  }, [view, fixed, canvas?.layout]);
+  useLayoutEffect(() => {
+    resizePageGaps(view);
+  });
   if (!canvas || canvas.layout.canvasType !== "page") {
     return (
       <NodeViewWrapper className="page-section">
@@ -67,18 +142,33 @@ function PageNodeView(props: NodeViewProps) {
       </NodeViewWrapper>
     );
   }
+  const layout = sectionLayout(canvas.layout, placement.setups, placement.sectionIndex);
   return (
     <NodeViewWrapper className="page-section">
       <DocumentPage
-        layout={sectionLayout(canvas.layout, placement.setups, placement.sectionIndex)}
+        layout={layout}
         viewMode={canvas.viewMode}
         pageIndex={placement.pageIndex}
+        lastPageIndex={fixed ? placement.lastPageIndex : placement.pageIndex}
         sectionIndex={placement.sectionIndex}
         firstInSection={placement.firstInSection}
         sectionPageCount={placement.sectionPageCount}
       >
         <NodeViewContent />
       </DocumentPage>
+      {fixed &&
+        placement.gaps.map((gap, index) => (
+          <PageGapBands
+            key={`${gap.key}:${gap.kind}`}
+            props={props}
+            gap={gap}
+            layout={layout}
+            pageIndex={placement.pageIndex + index}
+            sectionIndex={placement.sectionIndex}
+            firstInSection={placement.firstInSection && index === 0}
+            sectionPageCount={placement.sectionPageCount}
+          />
+        ))}
     </NodeViewWrapper>
   );
 }

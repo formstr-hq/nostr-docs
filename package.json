@@ -23,7 +23,8 @@
     "android:open": "npx cap open android",
     "postinstall": "node scripts/copy-wasm.js",
     "test:ooxml": "tsx scripts/ooxml-fidelity.ts",
-    "test:local-files": "tsx scripts/local-files-test.ts"
+    "test:local-files": "tsx scripts/local-files-test.ts",
+    "test:page-flow": "tsx scripts/page-flow.ts"
   },
   "dependencies": {
     "@capacitor/android": "^8.3.0",

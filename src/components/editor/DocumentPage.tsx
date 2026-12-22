@@ -1,9 +1,10 @@
 import React from "react";
-import { Box, useTheme } from "@mui/material";
+import { Box, darken, useTheme } from "@mui/material";
 import { headingLevel } from "../../lib/ooxml/rich";
 import {
   blockStyleToCss,
   cssFontFamily,
+  fixedPageMargins,
   type WordPresentation,
   getBaseTypography,
   getPageDimensions,
@@ -155,6 +156,7 @@ export function DocumentPage({
   sectionIndex = 0,
   firstInSection = pageIndex === 0,
   sectionPageCount,
+  lastPageIndex = pageIndex,
 }: {
   layout: PageLayout;
   viewMode: PageViewMode;
@@ -162,6 +164,11 @@ export function DocumentPage({
   contentRef?: React.Ref<HTMLDivElement>;
   /** 0-based page number, for header/footer variants and page fields. */
   pageIndex?: number;
+  /**
+   * The page this sheet ends on, when its text runs over several pages (see
+   * extensions/Pagination): the footer at the sheet's bottom is that page's.
+   */
+  lastPageIndex?: number;
   /** Section of this page and whether it starts it (see lib/sections). */
   sectionIndex?: number;
   firstInSection?: boolean;
@@ -207,14 +214,9 @@ export function DocumentPage({
     xs: `${Math.max(16, Math.round(inches * 96 * 0.5))}px`,
     sm: `${Math.max(16, Math.round(inches * 96))}px`,
   });
-  const fixedMargin = (inches: number) => `${Math.max(0, Math.round(inches * 96))}px`;
+  const fixed = fixedPageMargins(layout);
   const pagePadding = isFixed
-    ? {
-        pt: fixedMargin(layout.margins.top),
-        pr: fixedMargin(layout.margins.right),
-        pb: fixedMargin(layout.margins.bottom),
-        pl: fixedMargin(layout.margins.left),
-      }
+    ? { pt: fixed.top, pr: fixed.right, pb: fixed.bottom, pl: fixed.left }
     : {
         pt: margin(layout.margins.top),
         pr: margin(layout.margins.right),
@@ -228,6 +230,9 @@ export function DocumentPage({
     bottom: pagePadding.pb,
     left: pagePadding.pl,
   };
+  // The canvas colour behind the sheets, opaque, for the gaps drawn between
+  // the pages a sheet's text is split into.
+  const canvas = darken(theme.palette.background.default, isDark ? 0.22 : 0.045);
 
   return (
     <Box
@@ -238,13 +243,16 @@ export function DocumentPage({
         overflowX: isFixed ? "auto" : "visible",
         py: { xs: 1, sm: 2 },
         px: { xs: 0.5, sm: 2 },
-        bgcolor: isDark ? "rgba(0,0,0,0.22)" : "rgba(0,0,0,0.045)",
+        bgcolor: canvas,
       }}
     >
       <Box
         data-pages-page
         data-layout-mode={viewMode}
+        // A fixed page has a real height: its text is split into pages of it.
+        data-page-height={isFixed ? dims.heightPx : undefined}
         sx={{
+          "--page-canvas": canvas,
           width: `${dims.widthPx}px`,
           minWidth: isFixed ? `${dims.widthPx}px` : undefined,
           maxWidth: isFixed ? "none" : "100%",
@@ -287,9 +295,9 @@ export function DocumentPage({
         </Box>
         <HeaderFooterBand
           band="footer"
-          pageIndex={pageIndex}
+          pageIndex={lastPageIndex}
           sectionIndex={sectionIndex}
-          firstInSection={firstInSection}
+          firstInSection={firstInSection && lastPageIndex === pageIndex}
           sectionPageCount={sectionPageCount}
           marginSx={marginSx}
           word={!!layout.word}
