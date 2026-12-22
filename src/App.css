@@ -615,3 +615,9 @@
   display: none !important;
 }
 .tiptap .tableWrapper:has(.pm-page-gap-row) { overflow: visible; }
+
+/* An empty paragraph from Word is as tall as its paragraph mark's font. */
+.tiptap p[data-word-mark]:has(> br.ProseMirror-trailingBreak:only-child) {
+  font-size: var(--word-mark-size, inherit);
+  font-family: var(--word-mark-font, inherit);
+}

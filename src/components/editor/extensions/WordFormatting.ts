@@ -35,7 +35,15 @@ export const VerticalAlign = Extension.create({
   },
 });
 
-type WordLayout = { before?: number; after?: number; line?: number; firstLine?: number };
+type WordLayout = {
+  before?: number;
+  after?: number;
+  line?: number;
+  firstLine?: number;
+  /** An empty paragraph's mark: the font and size it is as tall as. */
+  markPt?: number;
+  markFont?: string;
+};
 
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
 const css = (value: unknown) => (typeof value === "string" && /^[\w.#\s-]{1,60}$/.test(value) ? value : undefined);
@@ -164,8 +172,15 @@ export const OoxmlDocAttrs = Extension.create({
                 Number.isFinite(layout.after) && `padding-bottom: ${layout.after}pt`,
                 Number.isFinite(layout.line) && `line-height: ${layout.line}`,
                 Number.isFinite(layout.firstLine) && `text-indent: ${layout.firstLine}pt`,
+                // Used only while the paragraph is empty (App.css): typed text
+                // is saved without the mark's font, so it must not show in it.
+                num(layout.markPt) && layout.markPt! > 0 && layout.markPt! <= 400 && `--word-mark-size: ${layout.markPt}pt`,
+                typeof layout.markFont === "string" &&
+                  /^[\w .-]{1,64}$/.test(layout.markFont) &&
+                  `--word-mark-font: ${cssFontFamily(layout.markFont)}`,
               ].filter(Boolean);
-              return css.length > 0 ? { style: css.join("; ") } : {};
+              const mark = num(layout.markPt) !== undefined || typeof layout.markFont === "string";
+              return css.length > 0 ? { style: css.join("; "), ...(mark ? { "data-word-mark": "" } : {}) } : {};
             },
           },
         },

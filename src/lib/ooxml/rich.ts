@@ -55,7 +55,22 @@ function paragraphLayout(paragraph: OoxmlParagraph, options: RunMarkOptions) {
   const left = Number(pAttr(ind, "left") ?? pAttr(ind, "start"));
   // A list item's indent is the list's to draw.
   const indent = !paragraph.list && Number.isFinite(left) && left > 0 ? Math.min(8, Math.round(left / 360)) : 0;
-  const layout: { before?: number; after?: number; line?: number; firstLine?: number } = {};
+  const layout: {
+    before?: number;
+    after?: number;
+    line?: number;
+    firstLine?: number;
+    markPt?: number;
+    markFont?: string;
+  } = {};
+  // A paragraph with no text is as tall as its paragraph mark's font, as in Word.
+  const markRPr = paragraph.runs.some((run) => run.text.length > 0)
+    ? undefined
+    : /<w:rPr\b[^>]*>[\s\S]*?<\/w:rPr>/.exec(pPr.replace(/<w:pPrChange\b[\s\S]*?<\/w:pPrChange>/g, ""))?.[0];
+  const markHalfPoints = runHalfPoints(markRPr);
+  const markFont = runFont(markRPr, options.theme);
+  if (markHalfPoints) layout.markPt = markHalfPoints / 2;
+  if (markFont) layout.markFont = markFont;
   const spacing = /<w:spacing\b[^>]*>/.exec(pPr)?.[0];
   if (spacing) {
     const pt = (name: string) => {
@@ -70,8 +85,8 @@ function paragraphLayout(paragraph: OoxmlParagraph, options: RunMarkOptions) {
     if (Number.isFinite(line) && line > 0) {
       const base = options.paragraphFont?.(paragraph.styleId) ?? { fontSizePt: 11 };
       const first = paragraph.runs.find((run) => run.text.trim());
-      const font = runFont(first?.rPrXml, options.theme) ?? base.fontFamily;
-      const size = (runHalfPoints(first?.rPrXml) ?? base.fontSizePt * 2) / 2;
+      const font = runFont(first?.rPrXml, options.theme) ?? markFont ?? base.fontFamily;
+      const size = (runHalfPoints(first?.rPrXml) ?? markHalfPoints ?? base.fontSizePt * 2) / 2;
       const rule = pAttr(spacing, "lineRule") ?? "auto";
       layout.line = cssLineHeight(
         rule === "exact" || rule === "atLeast" ? { rule, pt: line / 20 } : { rule: "auto", multiple: line / 240 },
