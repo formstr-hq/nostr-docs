@@ -8,6 +8,7 @@ import { parseDocumentXml, serializeDocumentXml } from "./ooxml/body";
 import { resolveImageBlocks } from "./ooxml/images";
 import { ooxmlToRichDocument } from "./ooxml/rich";
 import { readNoteTexts } from "./ooxml/notes";
+import { isHorizontalLine } from "./ooxml/rule";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
 import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
 import {
@@ -49,7 +50,8 @@ export async function resolveOoxmlPackageBase64(
 function countRawBlocks(doc: JSONContent): number {
   let count = 0;
   const visit = (node: JSONContent) => {
-    if (node.type === "ooxmlBlock") count += 1;
+    // A horizontal line is drawn as one: nothing is hidden there.
+    if (node.type === "ooxmlBlock" && !isHorizontalLine(String(node.attrs?.xml ?? ""))) count += 1;
     for (const child of node.content ?? []) visit(child);
   };
   visit(doc);
