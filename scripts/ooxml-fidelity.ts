@@ -547,4 +547,60 @@ for (const fixture of fixtures) {
   );
 }
 
+{
+  console.log("\n== links Word wrote as fields ==");
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const run = (inner: string) => `<w:r><w:rPr><w:i/></w:rPr>${inner}</w:r>`;
+  const field = (instr: string, shown: string) =>
+    run('<w:fldChar w:fldCharType="begin"/>') +
+    run(`<w:instrText xml:space="preserve">${instr}</w:instrText>`) +
+    "<w:r><w:rPr><w:i/></w:rPr></w:r>" +
+    run('<w:fldChar w:fldCharType="separate"/>') +
+    run(`<w:t>${shown}</w:t>`) +
+    "<w:proofErr w:type=\"spellStart\"/>" +
+    run('<w:fldChar w:fldCharType="end"/>');
+  const linkInstr = ' HYPERLINK "https://example.com/a" \\l ":~:text=spy" ';
+  const body = [
+    `<w:p>${field(linkInstr, "[1]")}<w:r><w:t xml:space="preserve"> What is spying</w:t></w:r></w:p>`,
+    `<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r>${field(" PAGE ", "3")}</w:p>`,
+    `<w:p>${run('<w:fldChar w:fldCharType="begin"/>')}${run('<w:instrText> TOC \\o "1-3" </w:instrText>')}${run('<w:fldChar w:fldCharType="separate"/>')}</w:p>`,
+    `<w:p>${run("<w:t>Contents</w:t>")}${run('<w:fldChar w:fldCharType="end"/>')}</w:p>`,
+  ];
+  const xml = `<w:document xmlns:w="${W}"><w:body>${body.join("")}</w:body></w:document>`;
+  const parsed = parseDocumentXml(xml);
+  const doc = ooxmlToRichDocument(parsed);
+  const first = doc.content?.[0];
+  const linkMark = first?.content?.[0]?.marks?.find((mark) => mark.type === "link");
+  check(
+    "a HYPERLINK field reads as a link over its shown text",
+    first?.type === "paragraph" &&
+      first.content?.[0]?.text === "[1]" &&
+      linkMark?.attrs?.href === "https://example.com/a" &&
+      first.content?.[1]?.text === " What is spying",
+    JSON.stringify(first),
+  );
+  check(
+    "other fields, and fields across paragraphs, stay as Word wrote them",
+    parsed.blocks.slice(1).every((block) => block.kind === "raw"),
+    JSON.stringify(parsed.blocks.map((block) => block.kind)),
+  );
+  check("a field paragraph comes back exactly when nothing is edited", serializeDocumentXml(parseDocumentXml(xml)) === xml);
+
+  const editedParsed = parseDocumentXml(xml);
+  const edited = structuredClone(doc.content ?? []);
+  edited[0].content![1] = { type: "text", text: " What is cyber spying" };
+  applyRichDocumentToOoxml(editedParsed, { type: "doc", content: edited });
+  const out = serializeDocumentXml(editedParsed);
+  const reread = ooxmlToRichDocument(parseDocumentXml(out)).content?.[0];
+  check(
+    "an edited paragraph keeps the field's whole instruction",
+    out.includes("What is cyber spying") &&
+      out.includes('w:instr=" HYPERLINK &quot;https://example.com/a&quot; \\l &quot;:~:text=spy&quot; "') &&
+      reread?.content?.[0]?.marks?.some((mark) => mark.type === "link" && mark.attrs?.href === "https://example.com/a") === true &&
+      out.includes(' PAGE ') &&
+      out.includes(' TOC '),
+    out,
+  );
+}
+
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

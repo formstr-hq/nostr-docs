@@ -25,6 +25,8 @@ export interface OoxmlRun {
   href?: string;
   /** The link's own attributes (its relationship id), for an existing link. */
   linkAttrs?: string;
+  /** The field instruction of a link Word wrote as a HYPERLINK field. */
+  fieldInstr?: string;
 }
 
 export interface OoxmlParagraph {
@@ -220,6 +222,31 @@ function parseHyperlink(link: Element, links?: Map<string, string>): OoxmlRun[] 
   return runs;
 }
 
+/** The web address of a HYPERLINK field instruction, or null for any other field. */
+export function hyperlinkFieldHref(instr: string): string | null {
+  return /^\s*HYPERLINK\s+"((?:https?|mailto):[^"]+)"(?:\s+\\[a-z](?:\s+"[^"]*")?)*\s*$/i.exec(instr)?.[1] ?? null;
+}
+
+/**
+ * What a run is to a complex field (begin … instruction … separate … result
+ * … end), when its only content is field characters or instruction text.
+ */
+function fieldPart(run: Element): { char?: string; instr?: string } | null {
+  let char: string | undefined;
+  let instr: string | undefined;
+  let other = false;
+  for (let i = 0; i < run.childNodes.length; i += 1) {
+    const child = run.childNodes.item(i);
+    if (!child || !isElement(child) || child.localName === "rPr") continue;
+    if (child.localName === "fldChar" && char === undefined) char = wAttr(child, "fldCharType") ?? "";
+    else if (child.localName === "instrText") instr = (instr ?? "") + (child.textContent ?? "");
+    else other = true;
+  }
+  if (char === undefined && instr === undefined) return null;
+  // A run that mixes field parts with text isn't read; nor is a field part of other kinds.
+  return other || (char !== undefined && instr !== undefined) ? { char: "unknown" } : { char, instr };
+}
+
 function parseParagraph(
   paragraph: Element,
   links?: Map<string, string>,
@@ -228,12 +255,44 @@ function parseParagraph(
   const runs: OoxmlRun[] = [];
   let bookmarkStarts = "";
   let bookmarkEnds = "";
+  // A HYPERLINK field being read: its instruction, then (after "separate") its shown text.
+  let field: { instr: string; result: boolean } | null = null;
 
   for (let i = 0; i < paragraph.childNodes.length; i += 1) {
     const child = paragraph.childNodes.item(i);
     if (!child || !isElement(child)) continue;
     // Spelling marks are recomputed by Word; unedited paragraphs keep them anyway.
     if (child.localName === "pPr" || child.localName === "proofErr") continue;
+    if (child.localName === "r") {
+      const part = fieldPart(child);
+      if (part) {
+        if (part.char === "begin" && !field) field = { instr: "", result: false };
+        else if (part.instr !== undefined && field && !field.result) field.instr += part.instr;
+        else if (part.char === "separate" && field && !field.result) {
+          if (!hyperlinkFieldHref(field.instr)) return null;
+          field.result = true;
+        } else if (part.char === "end" && field?.result) field = null;
+        // Other fields, nested ones and fields without a shown text stay as Word wrote them.
+        else return null;
+        continue;
+      }
+      if (field && !field.result) {
+        // Between begin and separate only empty runs may sit.
+        const run = parseRun(child);
+        if (!run || run.text) return null;
+        continue;
+      }
+      if (field) {
+        const run = parseRun(child);
+        if (!run) return null;
+        const href = hyperlinkFieldHref(field.instr)!;
+        if (run.text) runs.push({ ...run, href, fieldInstr: field.instr });
+        continue;
+      }
+    } else if (field) {
+      // A field that runs into a link, a bookmark or anything else stays as it is.
+      return null;
+    }
     if (child.localName === "bookmarkStart") {
       bookmarkStarts += outerXml(child);
       continue;
@@ -249,14 +308,15 @@ function parseParagraph(
       continue;
     }
     if (child.localName === "fldSimple") {
-      const href = /^\s*HYPERLINK\s+"((?:https?|mailto):[^"]+)"\s*$/i.exec(wAttr(child, "instr") ?? "")?.[1];
+      const instr = wAttr(child, "instr") ?? "";
+      const href = hyperlinkFieldHref(instr);
       if (!href) return null;
       for (let j = 0; j < child.childNodes.length; j += 1) {
         const inner = child.childNodes.item(j);
         if (!inner || !isElement(inner)) continue;
         const run = inner.localName === "r" ? parseRun(inner) : null;
         if (!run) return null;
-        if (run.text) runs.push({ ...run, href });
+        if (run.text) runs.push({ ...run, href, fieldInstr: instr });
       }
       continue;
     }
@@ -265,6 +325,8 @@ function parseParagraph(
     if (!run) return null;
     if (run.text.length > 0 || run.rPrXml) runs.push(run);
   }
+  // A field left open goes on into the next paragraph.
+  if (field) return null;
 
   return {
     kind: "paragraph",
@@ -466,18 +528,21 @@ function appendParagraph(
       appendRun(doc, p, run);
       continue;
     }
-    // Every run of one link goes into one link element.
+    // Every run of one link goes into one link element. A link Word wrote as a
+    // field keeps its whole instruction (its \l anchor, its \o tip, …).
+    const instr = run.fieldInstr ?? ` HYPERLINK "${run.href.replace(/"/g, "%22")}" `;
     const link = run.linkAttrs
       ? parseFragment(doc, `<w:hyperlink xmlns:r="${R_NS}"${run.linkAttrs}/>`)[0]
       : parseFragment(
           doc,
-          `<w:fldSimple w:instr=" HYPERLINK &quot;${run.href.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "%22")}&quot; "/>`,
+          `<w:fldSimple w:instr="${instr.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;")}"/>`,
         )[0];
     let end = i;
     while (
       end < paragraph.runs.length &&
       paragraph.runs[end].href === run.href &&
-      paragraph.runs[end].linkAttrs === run.linkAttrs
+      paragraph.runs[end].linkAttrs === run.linkAttrs &&
+      paragraph.runs[end].fieldInstr === run.fieldInstr
     ) {
       appendRun(doc, link as Element, paragraph.runs[end]);
       end += 1;

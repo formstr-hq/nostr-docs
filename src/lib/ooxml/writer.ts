@@ -224,7 +224,12 @@ function inlineRuns(
       const keptLink = !!href && original?.href === href;
       runs.push({
         text: text.slice(start, end),
-        ...(href ? { href, ...(keptLink ? { linkAttrs: original.linkAttrs } : {}) } : {}),
+        ...(href
+          ? {
+              href,
+              ...(keptLink ? { linkAttrs: original.linkAttrs, fieldInstr: original.fieldInstr } : {}),
+            }
+          : {}),
         rPrXml: runProperties(original ? original.rPrXml : fallbackRPr, {
           bold: isBold(piece),
           italic: isItalic(piece),
