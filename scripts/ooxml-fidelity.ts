@@ -1209,4 +1209,60 @@ for (const fixture of fixtures) {
   );
 }
 
+{
+  console.log("\n== Word paragraph indents and spacing ==");
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const xml =
+    `<w:document ${NS}><w:body>` +
+    '<w:p><w:pPr><w:spacing w:before="120" w:after="0" w:line="360" w:lineRule="auto"/><w:ind w:left="720" w:hanging="360"/></w:pPr><w:r><w:t>Hanging</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:spacing w:line="300" w:lineRule="exact"/><w:ind w:firstLine="720"/></w:pPr><w:r><w:t>First line</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:ind w:left="1440" w:leftChars="200" w:right="360"/></w:pPr><w:r><w:t>Chars</w:t></w:r></w:p>' +
+    "</w:body></w:document>";
+  const parse = () => {
+    const parsed = parseDocumentXml(xml);
+    parsed.wordStyles = new Map();
+    parsed.numbering = new Map();
+    return parsed;
+  };
+  const doc = ooxmlToRichDocument(parse(), { paragraphFont: () => ({ fontFamily: "Calibri", fontSizePt: 11 }) });
+  const attrs = doc.content?.map((node) => node.attrs);
+  check(
+    "a paragraph's own indent and spacing are drawn",
+    JSON.stringify(attrs) ===
+      JSON.stringify([
+        { indent: 2, wordLayout: { before: 6, after: 0, line: cssLineHeight({ rule: "auto", multiple: 1.5 }, "Calibri", 11), firstLine: -18 } },
+        { wordLayout: { line: cssLineHeight({ rule: "exact", pt: 15 }, "Calibri", 11), firstLine: 36 } },
+        { indent: 4 },
+      ]),
+    JSON.stringify(attrs),
+  );
+  const save = (content: JSONContent[]) => {
+    const parsed = parse();
+    applyRichDocumentToOoxml(parsed, { type: "doc", attrs: doc.attrs, content });
+    return serializeDocumentXml(parsed);
+  };
+  check("an untouched indented page saves exactly", save(structuredClone(doc.content ?? [])) === xml);
+  const edited = structuredClone(doc.content ?? []);
+  for (const node of edited) node.content = [{ type: "text", text: `${node.content?.[0]?.text} edited` }];
+  const textOnly = save(edited);
+  check(
+    "editing the text keeps Word's exact indents",
+    textOnly.includes('<w:ind w:left="720" w:hanging="360"/>') &&
+      textOnly.includes('<w:ind w:firstLine="720"/>') &&
+      textOnly.includes('<w:ind w:left="1440" w:leftChars="200" w:right="360"/>'),
+    textOnly,
+  );
+  edited[0].attrs = { ...edited[0].attrs, indent: 3 };
+  edited[1].attrs = { ...edited[1].attrs, indent: 1 };
+  edited[2].attrs = { ...edited[2].attrs, indent: 0 };
+  const moved = save(edited);
+  check(
+    "changing an indent sets the left indent and keeps the rest",
+    moved.includes('<w:ind w:left="1080" w:hanging="360"/>') &&
+      moved.includes('<w:ind w:left="360" w:firstLine="720"/>') &&
+      moved.includes('<w:ind w:right="360"/>'),
+    moved,
+  );
+}
+
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

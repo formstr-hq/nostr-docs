@@ -133,9 +133,16 @@ export async function docxToRichDocument(
     setups.push(setupDiff(previous, sectionLayouts[index]));
   }
   const notes = await readNoteTexts(pkg);
+  // A plain paragraph as Word draws it, and each style the body uses.
+  const defaults = await readDocumentDefaults(pkg, parsed.themeFonts ?? {});
+  const styleLooks = await readStyleLooks(pkg, parsed.themeFonts ?? {}, usedParagraphStyles(parsed));
   const body = ooxmlToRichDocument(parsed, {
     sectionBreak: (index) => ({ ...(setups[index] ?? {}) }),
     noteText: (kind, id) => notes.get(`${kind}:${id}`) ?? "",
+    paragraphFont: (styleId) => {
+      const look = styleId ? styleLooks[styleId] : undefined;
+      return { fontFamily: look?.fontFamily ?? defaults.fontFamily, fontSizePt: look?.fontSizePt ?? defaults.fontSizePt };
+    },
   });
   // Headers/footers (every variant Word shows) are document content: band
   // nodes carrying their source part, so untouched ones export unchanged.
@@ -165,9 +172,8 @@ export async function docxToRichDocument(
       ...DEFAULT_PAGE_LAYOUT,
       canvasType: "page",
     });
-  // A plain paragraph as Word draws it: the document's own font, size, line
-  // spacing and space around it, shown on Word's white paper.
-  const defaults = await readDocumentDefaults(pkg, parsed.themeFonts ?? {});
+  // The page draws a plain paragraph with the document's own font, size,
+  // line spacing and space around it, on Word's white paper.
   const layout: PageLayout = {
     ...pageSetup,
     ...(defaults.fontFamily ? { fontFamily: defaults.fontFamily } : {}),
@@ -176,7 +182,7 @@ export async function docxToRichDocument(
     word: {
       spaceBeforePt: defaults.spaceBeforePt,
       spaceAfterPt: defaults.spaceAfterPt,
-      styles: await readStyleLooks(pkg, parsed.themeFonts ?? {}, usedParagraphStyles(parsed)),
+      styles: styleLooks,
       charStyles: await readCharStyleLooks(pkg, parsed.themeFonts ?? {}, usedCharacterStyles(parsed)),
     },
   };

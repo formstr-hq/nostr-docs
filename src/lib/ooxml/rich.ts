@@ -8,6 +8,7 @@ import type {
 import { HORIZONTAL_LINE, isHorizontalLine } from "./rule";
 import { runFont, runFormatOf, runHalfPoints } from "./runFormat";
 import type { ThemeFonts } from "./theme";
+import { cssLineHeight } from "./styles";
 
 export function headingLevel(styleId: string | undefined): number | null {
   if (!styleId) return null;
@@ -35,6 +36,54 @@ export const OOXML_IMPORT_VERSION = 2;
 export interface RunMarkOptions {
   legacy?: boolean;
   theme?: ThemeFonts;
+  /** The font and size a paragraph of this style is drawn in, for its line spacing. */
+  paragraphFont?: (styleId: string | undefined) => { fontFamily?: string; fontSizePt: number };
+}
+
+const pAttr = (tag: string | undefined, name: string) =>
+  tag ? new RegExp(`\\bw:${name}="([^"]*)"`).exec(tag)?.[1] : undefined;
+
+/**
+ * What a paragraph sets on itself for its layout, beyond its style: its left
+ * indent in the editor's steps, and (drawn only; the paragraph keeps its XML)
+ * its space before and after, line spacing and first-line indent.
+ */
+function paragraphLayout(paragraph: OoxmlParagraph, options: RunMarkOptions) {
+  const pPr = paragraph.pPrXml ?? "";
+  const ind = /<w:ind\b[^>]*>/.exec(pPr)?.[0];
+  const left = Number(pAttr(ind, "left") ?? pAttr(ind, "start"));
+  // A list item's indent is the list's to draw.
+  const indent = !paragraph.list && Number.isFinite(left) && left > 0 ? Math.min(8, Math.round(left / 360)) : 0;
+  const layout: { before?: number; after?: number; line?: number; firstLine?: number } = {};
+  const spacing = /<w:spacing\b[^>]*>/.exec(pPr)?.[0];
+  if (spacing) {
+    const pt = (name: string) => {
+      const value = Number(pAttr(spacing, name));
+      return pAttr(spacing, name) != null && Number.isFinite(value) ? value / 20 : undefined;
+    };
+    const before = pAttr(spacing, "beforeAutospacing") === "1" ? 14 : pt("before");
+    const after = pAttr(spacing, "afterAutospacing") === "1" ? 14 : pt("after");
+    if (before != null) layout.before = before;
+    if (after != null) layout.after = after;
+    const line = Number(pAttr(spacing, "line"));
+    if (Number.isFinite(line) && line > 0) {
+      const base = options.paragraphFont?.(paragraph.styleId) ?? { fontSizePt: 11 };
+      const first = paragraph.runs.find((run) => run.text.trim());
+      const font = runFont(first?.rPrXml, options.theme) ?? base.fontFamily;
+      const size = (runHalfPoints(first?.rPrXml) ?? base.fontSizePt * 2) / 2;
+      const rule = pAttr(spacing, "lineRule") ?? "auto";
+      layout.line = cssLineHeight(
+        rule === "exact" || rule === "atLeast" ? { rule, pt: line / 20 } : { rule: "auto", multiple: line / 240 },
+        font,
+        size,
+      );
+    }
+  }
+  const firstLine = Number(pAttr(ind, "firstLine"));
+  const hanging = Number(pAttr(ind, "hanging"));
+  if (Number.isFinite(hanging) && hanging > 0) layout.firstLine = -hanging / 20;
+  else if (Number.isFinite(firstLine) && firstLine !== 0) layout.firstLine = firstLine / 20;
+  return { indent, layout };
 }
 
 function marksForRun(run: OoxmlRun, options: RunMarkOptions = {}): JSONContent["marks"] | undefined {
@@ -148,10 +197,13 @@ export function paragraphNode(paragraph: OoxmlParagraph, options: RunMarkOptions
   const textAlign = paragraphAlign(paragraph.pPrXml);
   // The Word style it is drawn in (see the page's Word style looks).
   const wordStyle = options.legacy ? undefined : paragraph.styleId;
+  const own = options.legacy ? undefined : paragraphLayout(paragraph, options);
   const attrs = {
     ...(level ? { level } : {}),
     ...(textAlign ? { textAlign } : {}),
     ...(wordStyle ? { wordStyle } : {}),
+    ...(own?.indent ? { indent: own.indent } : {}),
+    ...(own && Object.keys(own.layout).length > 0 ? { wordLayout: own.layout } : {}),
   };
   return {
     type: level ? "heading" : "paragraph",
@@ -309,10 +361,12 @@ export function ooxmlToRichDocument(
     sectionBreak?: (index: number) => Record<string, unknown>;
     /** The text of a footnote or endnote, by its id, shown on its reference. */
     noteText?: (kind: string, id: string) => string;
+    /** The font and size a paragraph of a style is drawn in (for line spacing). */
+    paragraphFont?: RunMarkOptions["paragraphFont"];
   } = {},
 ): JSONContent {
   const content: JSONContent[] = [];
-  const marks: RunMarkOptions = { theme: parsed.themeFonts };
+  const marks: RunMarkOptions = { theme: parsed.themeFonts, paragraphFont: options.paragraphFont };
   const counters: ListCounters = new Map();
   const formatOf = (numId: string, ilvl: number) => parsed.numbering?.get(numId)?.get(ilvl)?.format;
   let index = 0;

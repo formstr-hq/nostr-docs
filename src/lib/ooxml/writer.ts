@@ -32,6 +32,12 @@ let exactMarks = false;
 let themeFonts: ThemeFonts | undefined;
 let wordStyles: WordStyles | undefined;
 
+/** A w:ind's left indent in the editor's steps of 360 twips (a quarter inch). */
+function indentSteps(ind: string | undefined): number {
+  const left = Number(/\bw:(?:left|start)="(-?\d+)"/.exec(ind ?? "")?.[1]);
+  return Number.isFinite(left) && left > 0 ? Math.min(8, Math.round(left / 360)) : 0;
+}
+
 /** Whether a paragraph style puts its paragraphs in a list. */
 function styleNumbers(styleId: string | undefined): boolean {
   if (!exactMarks || !wordStyles) return false;
@@ -650,7 +656,16 @@ function writeParagraph(
     paragraph.pPrXml = setPPr(paragraph.pPrXml, "jc", null);
   }
   const indent = (Number(node.attrs?.indent) || 0) * 360 + (target.quote ? 720 : 0);
-  if (indent > 0 && !target.list) {
+  const ind = topLevelElements(paragraph.pPrXml ?? "").find((element) => localName(element) === "ind");
+  if (exactMarks && source && !target.list && !target.quote) {
+    // The import showed Word's left indent in steps: one left as it was
+    // keeps Word's exact w:ind (hanging, first line, right).
+    if ((Number(node.attrs?.indent) || 0) !== indentSteps(ind)) {
+      const rest = (ind ?? "").replace(/\s+w:(left|start)(Chars)?="[^"]*"/g, "").match(/\s+w:\w+="[^"]*"/g)?.join("") ?? "";
+      const next = indent > 0 ? `<w:ind w:left="${indent}"${rest}/>` : rest ? `<w:ind${rest}/>` : null;
+      paragraph.pPrXml = setPPr(paragraph.pPrXml, "ind", next);
+    }
+  } else if (indent > 0 && !target.list) {
     paragraph.pPrXml = setPPr(paragraph.pPrXml, "ind", `<w:ind w:left="${indent}"/>`);
   }
   return paragraph;

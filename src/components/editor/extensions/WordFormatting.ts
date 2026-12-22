@@ -34,6 +34,8 @@ export const VerticalAlign = Extension.create({
   },
 });
 
+type WordLayout = { before?: number; after?: number; line?: number; firstLine?: number };
+
 /**
  * Document-level facts about a page imported from Word, kept with its
  * content: `ooxmlVersion` is how the import read it (see OOXML_IMPORT_VERSION),
@@ -61,6 +63,29 @@ export const OoxmlDocAttrs = Extension.create({
             parseHTML: (element: HTMLElement) => element.getAttribute("data-word-char"),
             renderHTML: (attributes: { wordStyle?: string | null }) =>
               attributes.wordStyle ? { "data-word-char": attributes.wordStyle } : {},
+          },
+        },
+      },
+      {
+        // What a Word paragraph sets on itself beyond its style (pt; line as a
+        // CSS line height). Drawn only: saving keeps the paragraph's own XML.
+        types: ["paragraph", "heading"],
+        attributes: {
+          wordLayout: {
+            default: null,
+            rendered: true,
+            parseHTML: () => null,
+            renderHTML: (attributes: { wordLayout?: WordLayout | null }) => {
+              const layout = attributes.wordLayout;
+              if (!layout || typeof layout !== "object") return {};
+              const css = [
+                Number.isFinite(layout.before) && `padding-top: ${layout.before}pt`,
+                Number.isFinite(layout.after) && `padding-bottom: ${layout.after}pt`,
+                Number.isFinite(layout.line) && `line-height: ${layout.line}`,
+                Number.isFinite(layout.firstLine) && `text-indent: ${layout.firstLine}pt`,
+              ].filter(Boolean);
+              return css.length > 0 ? { style: css.join("; ") } : {};
+            },
           },
         },
       },
