@@ -1,4 +1,6 @@
 import { Extension } from "@tiptap/core";
+import { FontFamily } from "@tiptap/extension-font-family";
+import { cssFontFamily } from "../../../lib/docLayout";
 
 /**
  * Superscript and subscript, as an attribute of the text style (like colour),
@@ -46,6 +48,31 @@ export const OoxmlDocAttrs = Extension.create({
         types: ["doc"],
         attributes: {
           ooxmlMarks: { default: null, rendered: false },
+        },
+      },
+    ];
+  },
+});
+
+/**
+ * The text style's font, drawn with stand-ins behind it (see cssFontFamily):
+ * a Word font the browser lacks, such as Aptos, falls back to the UI font
+ * rather than the browser's default serif. The stored value stays the one
+ * font name, so the toolbar and saving to Word see what the document says.
+ */
+export const DocumentFontFamily = FontFamily.extend({
+  addGlobalAttributes() {
+    return [
+      {
+        types: this.options.types,
+        attributes: {
+          fontFamily: {
+            default: null,
+            parseHTML: (element: HTMLElement) =>
+              element.style.fontFamily.split(",")[0]?.trim().replace(/^["']|["']$/g, "") || null,
+            renderHTML: (attributes: { fontFamily?: string | null }) =>
+              attributes.fontFamily ? { style: `font-family: ${cssFontFamily(attributes.fontFamily)}` } : {},
+          },
         },
       },
     ];

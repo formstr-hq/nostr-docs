@@ -2,8 +2,7 @@ import { generateJSON } from "@tiptap/html";
 import type { JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TextStyle, FontSize, BackgroundColor } from "@tiptap/extension-text-style";
-import { OoxmlDocAttrs, VerticalAlign } from "../components/editor/extensions/WordFormatting";
-import { FontFamily } from "@tiptap/extension-font-family";
+import { DocumentFontFamily, OoxmlDocAttrs, VerticalAlign } from "../components/editor/extensions/WordFormatting";
 import Link from "@tiptap/extension-link";
 import { Table } from "@tiptap/extension-table";
 import { TableRow } from "@tiptap/extension-table-row";
@@ -40,7 +39,7 @@ const documentExtensions = [
   BackgroundColor,
   VerticalAlign,
   OoxmlDocAttrs,
-  FontFamily,
+  DocumentFontFamily,
   FontSize,
   Link.configure({ openOnClick: false }),
   Table.configure({ resizable: false }),

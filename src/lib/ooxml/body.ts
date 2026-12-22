@@ -1,4 +1,5 @@
 import type { Document, Element } from "@xmldom/xmldom";
+import type { ThemeFonts } from "./theme";
 import {
   W_NS,
   XML_NS,
@@ -184,6 +185,8 @@ export interface OoxmlDocument {
   tailXml?: string;
   /** The text before the root element, kept byte for byte. */
   prolog?: string;
+  /** The theme's fonts, for runs that name one (set by the caller from the package). */
+  themeFonts?: ThemeFonts;
 }
 
 /**

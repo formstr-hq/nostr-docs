@@ -136,13 +136,27 @@ export const SYSTEM_FONT_STACK =
   '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 
 /**
- * CSS font-family for a document font, with the system stack behind it so a
- * font that is not installed degrades to the UI font instead of the browser's
- * serif default.
+ * Free fonts drawn with the same widths as a common Office font, so a
+ * document's lines break in the same places where the Office font is missing.
+ */
+const METRIC_CLONES: Record<string, string[]> = {
+  calibri: ["Carlito"],
+  cambria: ["Caladea"],
+  arial: ["Liberation Sans", "Arimo"],
+  "times new roman": ["Liberation Serif", "Tinos"],
+  "courier new": ["Liberation Mono", "Cousine"],
+};
+
+/**
+ * CSS font-family for a document font, with its metric-compatible stand-ins
+ * and the system stack behind it, so a font that is not installed degrades
+ * to the UI font instead of the browser's serif default.
  */
 export function cssFontFamily(family: string): string {
   if (family === SYSTEM_FONT_FAMILY) return SYSTEM_FONT_STACK;
-  return `"${family.replace(/["\\]/g, "")}", ${SYSTEM_FONT_STACK}`;
+  const name = family.replace(/["\\]/g, "");
+  const clones = (METRIC_CLONES[name.toLowerCase()] ?? []).map((clone) => `"${clone}", `).join("");
+  return `"${name}", ${clones}${SYSTEM_FONT_STACK}`;
 }
 
 export const DEFAULT_PAGE_LAYOUT: PageLayout = {

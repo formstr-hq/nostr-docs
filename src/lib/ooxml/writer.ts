@@ -9,15 +9,25 @@ import {
 } from "./body";
 import { OOXML_MARKS_VERSION, headingLevel, paragraphNode } from "./rich";
 import { alignBlocks } from "./align";
-import { backgroundXml, runFormatOf, verticalAlignXml, type VerticalAlign } from "./runFormat";
+import {
+  backgroundXml,
+  runFont,
+  runFormatOf,
+  runHalfPoints,
+  verticalAlignXml,
+  type VerticalAlign,
+} from "./runFormat";
+import type { ThemeFonts } from "./theme";
 
 /**
- * Whether the page being written shows underline, strike, highlight and
- * super/subscript as marks (imported with OOXML_MARKS_VERSION 2), so a mark
- * taken away takes the property away. Set for the length of one
+ * Whether the page being written shows underline, strike, highlight,
+ * super/subscript and run fonts and sizes as marks (imported with
+ * OOXML_MARKS_VERSION 2), so a mark taken away takes the property away; and
+ * the theme fonts runs may name. Set for the length of one
  * applyRichDocumentToOoxml call.
  */
 let exactMarks = false;
+let themeFonts: ThemeFonts | undefined;
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -136,6 +146,12 @@ type RunFormat = {
   newLink?: boolean;
 };
 
+/** A w:rFonts element without its Latin (ascii/hAnsi) fonts; empty when nothing else is left. */
+function withoutLatinFont(rFonts: string): string {
+  const rest = rFonts.replace(/\s+w:(ascii|hAnsi)(Theme)?="[^"]*"/g, "");
+  return /\bw:\w+="/.test(rest) ? rest : "";
+}
+
 /**
  * Inner `w:rPr` XML for an edited run. Bold/italic/colour always follow the
  * rich marks; font and size only replace the original when the run sets them,
@@ -148,6 +164,9 @@ function runProperties(
   const { bold, italic, color, fontFamily, halfPoints, underline, strike, background, verticalAlign, newLink } = format;
   const replaced = new Set(["b", "i", "color"]);
   const original = runFormatOf(fallback);
+  const originalFont = runFont(fallback, themeFonts);
+  const originalHalfPoints = runHalfPoints(fallback);
+  let dropLatinFont = false;
   if (exactMarks) {
     // The editor showed these: what it says now is what the run gets. A
     // property left as it was keeps its exact original form (double
@@ -156,29 +175,41 @@ function runProperties(
     if (!strike && original.strike) replaced.add("strike").add("dstrike");
     if ((background ?? "").toUpperCase() !== (original.background ?? "")) replaced.add("highlight").add("shd");
     if (verticalAlign !== original.verticalAlign) replaced.add("vertAlign");
+    // Back to the paragraph's own font or size: the run's Latin font goes
+    // (any East Asian or complex-script font stays), and so does its size.
+    if (!fontFamily && originalFont) dropLatinFont = true;
+    if (!halfPoints && originalHalfPoints) replaced.add("sz").add("szCs");
   } else {
     // A page imported before these were shown: only what was added is written.
     if (background && background.toUpperCase() !== original.background) replaced.add("highlight").add("shd");
     if (verticalAlign && verticalAlign !== original.verticalAlign) replaced.add("vertAlign");
   }
-  if (fontFamily) replaced.add("rFonts");
-  if (halfPoints) {
+  // A font or size left as it was keeps Word's exact form (theme reference,
+  // East Asian and complex-script fonts, the complex-script size).
+  if (fontFamily && fontFamily.toLowerCase() !== originalFont?.toLowerCase()) replaced.add("rFonts");
+  if (halfPoints && halfPoints !== originalHalfPoints) {
     replaced.add("sz");
     replaced.add("szCs");
   }
-  const kept = topLevelElements(fallback ?? "").filter(
-    (element) => !replaced.has(localName(element)),
-  );
+  const kept = topLevelElements(fallback ?? "")
+    .filter((element) => !replaced.has(localName(element)))
+    .map((element) => (dropLatinFont && localName(element) === "rFonts" ? withoutLatinFont(element) : element))
+    .filter(Boolean);
   if (bold) kept.push("<w:b/>");
   if (italic) kept.push("<w:i/>");
   if (color) kept.push(`<w:color w:val="${color}"/>`);
-  if (fontFamily) {
+  if (fontFamily && replaced.has("rFonts")) {
     const font = escapeAttr(fontFamily);
+    // The run's East Asian and complex-script fonts are not the editor's to change.
+    const rest = topLevelElements(fallback ?? "").find((element) => localName(element) === "rFonts");
+    const others = rest ? withoutLatinFont(rest).match(/\s+w:\w+="[^"]*"/g)?.join("") : undefined;
     kept.push(
-      `<w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:eastAsia="${font}" w:cs="${font}"/>`,
+      others
+        ? `<w:rFonts w:ascii="${font}" w:hAnsi="${font}"${others}/>`
+        : `<w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:eastAsia="${font}" w:cs="${font}"/>`,
     );
   }
-  if (halfPoints) {
+  if (halfPoints && replaced.has("sz")) {
     kept.push(`<w:sz w:val="${halfPoints}"/>`, `<w:szCs w:val="${halfPoints}"/>`);
   }
   const has = (name: string) => kept.some((element) => localName(element) === name);
@@ -476,7 +507,7 @@ const endsSection = (paragraph: OoxmlParagraph) => !!paragraph.pPrXml?.includes(
 /** Numbered paragraphs inside a table cell are shown as plain ones, so there `inCell` ignores the numbering. */
 function sourceParagraphPrint(paragraph: OoxmlParagraph, inCell = false): string {
   // A page imported before the newer marks is compared as it was shown then.
-  return paragraphPrint(paragraphNode(paragraph, !exactMarks), !inCell && !!paragraph.numbered, false, endsSection(paragraph));
+  return paragraphPrint(paragraphNode(paragraph, { legacy: !exactMarks, theme: themeFonts }), !inCell && !!paragraph.numbered, false, endsSection(paragraph));
 }
 
 const cellBlocks = (cell: JSONContent) =>
@@ -708,10 +739,12 @@ export function applyRichDocumentToOoxml(
   rich: JSONContent,
 ): void {
   exactMarks = Number(rich.attrs?.ooxmlMarks) >= OOXML_MARKS_VERSION;
+  themeFonts = parsed.themeFonts;
   try {
     applyBlocks(parsed, rich);
   } finally {
     exactMarks = false;
+    themeFonts = undefined;
   }
 }
 

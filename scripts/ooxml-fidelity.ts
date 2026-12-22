@@ -860,4 +860,74 @@ for (const fixture of fixtures) {
   );
 }
 
+{
+  console.log("\n== the run's own font and size ==");
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const run = (rPr: string, text: string) => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const xml =
+    `<w:document xmlns:w="${W}"><w:body><w:p>` +
+    run('<w:rFonts w:ascii="Georgia" w:hAnsi="Georgia" w:eastAsia="MS Mincho"/><w:sz w:val="28"/><w:szCs w:val="24"/>', "Georgia") +
+    run('<w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/>', " themed") +
+    run('<w:rFonts w:eastAsia="SimSun"/>', " eastAsian") +
+    run('<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun"/><w:sz w:val="22"/>', " times") +
+    "</w:p></w:body></w:document>";
+  const parse = () => {
+    const parsed = parseDocumentXml(xml);
+    parsed.themeFonts = { major: "Calibri Light", minor: "Calibri" };
+    return parsed;
+  };
+  const doc = ooxmlToRichDocument(parse());
+  const styleOf = (index: number) => JSON.stringify(doc.content?.[0]?.content?.[index]?.marks?.[0]?.attrs ?? null);
+  check(
+    "a run's font, theme font and size show; an East Asian font alone does not",
+    styleOf(0) === '{"fontFamily":"Georgia","fontSize":"14pt"}' &&
+      styleOf(1) === '{"fontFamily":"Calibri Light"}' &&
+      styleOf(2) === "null" &&
+      styleOf(3) === '{"fontFamily":"Times New Roman","fontSize":"11pt"}',
+    [0, 1, 2, 3].map(styleOf).join(" | "),
+  );
+  const save = (content: JSONContent[]) => {
+    const parsed = parse();
+    applyRichDocumentToOoxml(parsed, { type: "doc", attrs: doc.attrs, content });
+    return serializeDocumentXml(parsed);
+  };
+  check("an untouched page with fonts saves exactly", save(structuredClone(doc.content ?? [])) === xml);
+
+  const edited = structuredClone(doc.content ?? []);
+  const line = edited[0].content!;
+  line[1].text = " themed, edited";
+  line[3].marks = [{ type: "textStyle", attrs: { fontFamily: "Arial" } }];
+  line[2].marks = [{ type: "textStyle", attrs: { fontSize: "9pt" } }];
+  const out = save(edited);
+  check(
+    "fonts left alone keep Word's form; a changed or removed one keeps the run's other fonts",
+    out.includes('<w:rFonts w:ascii="Georgia" w:hAnsi="Georgia" w:eastAsia="MS Mincho"/><w:sz w:val="28"/><w:szCs w:val="24"/></w:rPr><w:t>Georgia</w:t>') &&
+      out.includes('<w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/></w:rPr><w:t xml:space="preserve"> themed, edited') &&
+      out.includes('<w:rFonts w:eastAsia="SimSun"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve"> eastAsian') &&
+      out.includes('<w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="SimSun"/></w:rPr><w:t xml:space="preserve"> times'),
+    out,
+  );
+  // Two edits far apart: the text between them is matched loosely to the
+  // source runs, but every run still gets the font the editor shows.
+  const twice = structuredClone(doc.content ?? []);
+  twice[0].content![0].text = "Georgia, edited";
+  twice[0].content![1].text = " themed, edited";
+  const twiceOut = save(twice);
+  check(
+    "two edits in a line keep each run's visible font",
+    /w:ascii="Georgia"[^]*Georgia, edited/.test(twiceOut) &&
+      /(w:asciiTheme="majorHAnsi"|w:ascii="Calibri Light")[^]*themed, edit/.test(twiceOut),
+    twiceOut,
+  );
+
+  const cleared = structuredClone(doc.content ?? []);
+  cleared[0].content![0].marks = [];
+  const clearedOut = save(cleared);
+  check(
+    "taking a run's font and size away leaves only its East Asian font",
+    clearedOut.includes('<w:r><w:rPr><w:rFonts w:eastAsia="MS Mincho"/></w:rPr><w:t>Georgia</w:t></w:r>'),
+    clearedOut,
+  );
+}
+
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

@@ -6,7 +6,8 @@ import type {
   OoxmlTable,
 } from "./body";
 import { HORIZONTAL_LINE, isHorizontalLine } from "./rule";
-import { runFormatOf } from "./runFormat";
+import { runFont, runFormatOf, runHalfPoints } from "./runFormat";
+import type { ThemeFonts } from "./theme";
 
 export function headingLevel(styleId: string | undefined): number | null {
   if (!styleId) return null;
@@ -19,20 +20,35 @@ export function headingLevel(styleId: string | undefined): number | null {
 
 /**
  * Which character formatting the import shows as marks. Version 2 adds
- * underline, strike, highlight/shading and super/subscript; a page imported
- * earlier (no `ooxmlMarks` on its doc) was made with version 1.
+ * underline, strike, highlight/shading, super/subscript and the run's own
+ * font and size; a page imported earlier (no `ooxmlMarks` on its doc) was
+ * made with version 1.
  */
 export const OOXML_MARKS_VERSION = 2;
 
-function marksForRun(run: OoxmlRun, legacy = false): JSONContent["marks"] | undefined {
+/**
+ * How runs become marks. `legacy`: as a page imported before
+ * OOXML_MARKS_VERSION 2 shows them. `theme`: the fonts a run may name.
+ */
+export interface RunMarkOptions {
+  legacy?: boolean;
+  theme?: ThemeFonts;
+}
+
+function marksForRun(run: OoxmlRun, options: RunMarkOptions = {}): JSONContent["marks"] | undefined {
   const marks: NonNullable<JSONContent["marks"]> = [];
+  const legacy = !!options.legacy;
   const format = legacy ? null : runFormatOf(run.rPrXml);
+  const fontFamily = legacy ? undefined : runFont(run.rPrXml, options.theme);
+  const halfPoints = legacy ? undefined : runHalfPoints(run.rPrXml);
   if (run.bold) marks.push({ type: "bold" });
   if (run.italic) marks.push({ type: "italic" });
   if (format?.underline) marks.push({ type: "underline" });
   if (format?.strike) marks.push({ type: "strike" });
   const style = {
     ...(run.color ? { color: `#${run.color}` } : {}),
+    ...(fontFamily ? { fontFamily } : {}),
+    ...(halfPoints ? { fontSize: `${halfPoints / 2}pt` } : {}),
     ...(format?.background ? { backgroundColor: format.background } : {}),
     ...(format?.verticalAlign ? { verticalAlign: format.verticalAlign } : {}),
   };
@@ -57,7 +73,7 @@ function inlineObject(run: OoxmlRun): JSONContent {
   };
 }
 
-function textFromRuns(runs: OoxmlRun[], legacy = false): JSONContent[] {
+function textFromRuns(runs: OoxmlRun[], options: RunMarkOptions = {}): JSONContent[] {
   return runs
     .filter((run) => run.text.length > 0)
     .map((run) =>
@@ -66,7 +82,7 @@ function textFromRuns(runs: OoxmlRun[], legacy = false): JSONContent[] {
         : {
             type: "text" as const,
             text: run.text,
-            ...(marksForRun(run, legacy) ? { marks: marksForRun(run, legacy) } : {}),
+            ...(marksForRun(run, options) ? { marks: marksForRun(run, options) } : {}),
           },
     );
 }
@@ -122,10 +138,9 @@ export function paragraphAlign(pPrXml: string | undefined): string | null {
   return null;
 }
 
-/** `legacy`: as a page imported before OOXML_MARKS_VERSION 2 shows it. */
-export function paragraphNode(paragraph: OoxmlParagraph, legacy = false): JSONContent {
+export function paragraphNode(paragraph: OoxmlParagraph, options: RunMarkOptions = {}): JSONContent {
   const level = headingLevel(paragraph.styleId);
-  const content = textFromRuns(paragraph.runs, legacy);
+  const content = textFromRuns(paragraph.runs, options);
   const textAlign = paragraphAlign(paragraph.pPrXml);
   const attrs = { ...(level ? { level } : {}), ...(textAlign ? { textAlign } : {}) };
   return {
@@ -135,23 +150,23 @@ export function paragraphNode(paragraph: OoxmlParagraph, legacy = false): JSONCo
   };
 }
 
-function listNode(paragraphs: OoxmlParagraph[]): JSONContent {
+function listNode(paragraphs: OoxmlParagraph[], options: RunMarkOptions): JSONContent {
   return {
     type: "bulletList",
     content: paragraphs.map((paragraph) => ({
       type: "listItem",
-      content: [paragraphNode(paragraph)],
+      content: [paragraphNode(paragraph, options)],
     })),
   };
 }
 
-function tableNode(table: OoxmlTable): JSONContent {
+function tableNode(table: OoxmlTable, options: RunMarkOptions): JSONContent {
   return {
     type: "table",
     content: table.rows.map((row) => ({
       type: "tableRow",
       content: row.cells.map((cell) => {
-        const content = cell.paragraphs.map((paragraph) => paragraphNode(paragraph));
+        const content = cell.paragraphs.map((paragraph) => paragraphNode(paragraph, options));
         return {
           type: "tableCell",
           ...(cell.colspan ? { attrs: { colspan: cell.colspan } } : {}),
@@ -225,6 +240,7 @@ export function ooxmlToRichDocument(
   } = {},
 ): JSONContent {
   const content: JSONContent[] = [];
+  const marks: RunMarkOptions = { theme: parsed.themeFonts };
   let index = 0;
   let sectionBreaks = 0;
 
@@ -263,7 +279,7 @@ export function ooxmlToRichDocument(
     }
 
     if (block.kind === "table") {
-      content.push(tableNode(block));
+      content.push(tableNode(block, marks));
       index += 1;
       continue;
     }
@@ -276,11 +292,11 @@ export function ooxmlToRichDocument(
         list.push(next);
         index += 1;
       }
-      content.push(listNode(list));
+      content.push(listNode(list, marks));
       continue;
     }
 
-    content.push(paragraphNode(block));
+    content.push(paragraphNode(block, marks));
     index += 1;
     // A paragraph carrying sectPr ends a Word section: the next one starts
     // after it (marked imported: its sectPr already exists in the body).

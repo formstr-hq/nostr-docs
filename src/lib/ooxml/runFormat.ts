@@ -1,3 +1,5 @@
+import type { ThemeFonts } from "./theme";
+
 /**
  * Character formatting the editor shows beyond bold/italic/colour, read from a
  * run's properties (`w:rPr` inner XML) and written back into them.
@@ -37,7 +39,7 @@ const OFF = /\bw:val="(0|false|off)"/;
 
 /** The element `name` among the run properties, if present. */
 function element(rPrXml: string, name: string): string | undefined {
-  return new RegExp(`<w:${name}\\b[^>]*>`).exec(rPrXml)?.[0];
+  return new RegExp(`<w:${name}(?=[\\s/>])[^>]*>`).exec(rPrXml)?.[0];
 }
 
 function on(rPrXml: string, name: string): boolean {
@@ -63,6 +65,37 @@ export function runFormatOf(rPrXml: string | undefined): RunFormat {
     ...(background ? { background: `#${background}` } : {}),
     ...(vertAlign ? { verticalAlign: vertAlign === "superscript" ? "super" : "sub" } : {}),
   };
+}
+
+const unescape = (value: string) =>
+  value.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+/**
+ * The font the run sets for Latin text, if it sets one: its ascii font (or
+ * hAnsi), where a theme reference wins over a name as in Word. A run that
+ * sets only an East Asian or complex-script font sets none here.
+ */
+export function runFont(rPrXml: string | undefined, theme: ThemeFonts = {}): string | undefined {
+  const tag = element(rPrXml ?? "", "rFonts");
+  if (!tag) return undefined;
+  const attr = (name: string) => new RegExp(`\\bw:${name}="([^"]*)"`).exec(tag)?.[1];
+  for (const slot of ["ascii", "hAnsi"]) {
+    const themed = attr(`${slot}Theme`);
+    if (themed) {
+      const font = /^major/.test(themed) ? theme.major : /^minor/.test(themed) ? theme.minor : undefined;
+      if (font) return font;
+      continue;
+    }
+    const name = attr(slot);
+    if (name) return unescape(name);
+  }
+  return undefined;
+}
+
+/** The run's font size in half-points (w:sz), if it sets one. */
+export function runHalfPoints(rPrXml: string | undefined): number | undefined {
+  const value = Number(/\bw:val="(\d+)"/.exec(element(rPrXml ?? "", "sz") ?? "")?.[1]);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 /** A background colour as Word writes it: a highlighter colour when it is one, else shading. */

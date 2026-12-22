@@ -63,8 +63,7 @@ import {
 import { closeHistory } from "@tiptap/pm/history";
 import StarterKit from "@tiptap/starter-kit";
 import { TextStyle, FontSize, LineHeight, BackgroundColor } from "@tiptap/extension-text-style";
-import { OoxmlDocAttrs, VerticalAlign } from "./extensions/WordFormatting";
-import { FontFamily } from "@tiptap/extension-font-family";
+import { DocumentFontFamily, OoxmlDocAttrs, VerticalAlign } from "./extensions/WordFormatting";
 import TextAlign from "@tiptap/extension-text-align";
 import { Markdown } from "tiptap-markdown";
 import Link from "@tiptap/extension-link";
@@ -1189,7 +1188,7 @@ Date: ${date} · Mood: ____
       AlignableParagraph,
       AlignableHeading,
       TextStyle,
-      FontFamily,
+      DocumentFontFamily,
       // FontFamily/FontSize back the toolbar's selection pickers; document-wide
       // typography lives in the kind-34579 layout metadata. Inline LineHeight
       // is not exposed but stays registered so older documents round-trip.
