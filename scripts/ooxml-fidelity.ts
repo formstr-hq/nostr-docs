@@ -622,9 +622,16 @@ for (const fixture of fixtures) {
   const types = (doc.content ?? []).map((node) => node.type);
   check(
     "a paragraph that only breaks the page is a real page break",
-    JSON.stringify(types) === JSON.stringify(["paragraph", "pageBreak", "paragraph", "ooxmlBlock", "ooxmlBlock"]),
+    JSON.stringify(types) === JSON.stringify(["paragraph", "pageBreak", "paragraph", "paragraph", "ooxmlBlock"]),
     JSON.stringify(types),
   );
+  const midLine = doc.content?.[3]?.content ?? [];
+  check(
+    "a break inside a line of text keeps the line as text, with the break where it was",
+    midLine.map((node) => node.text ?? node.attrs?.kind).join("|") === "Mid|pageBreak|break",
+    JSON.stringify(midLine),
+  );
+  check("a paragraph with a break inside comes back exactly when nothing is edited", serializeDocumentXml(parseDocumentXml(xml)) === xml);
   check(
     "a break with text or a drawing beside it is not taken for one",
     !isPageBreakOnly(body[4]) && !isPageBreakOnly(body[5]) && isPageBreakOnly(body[1] + pageBreak),
@@ -640,11 +647,14 @@ for (const fixture of fixtures) {
   const parsed = parseDocumentXml(xml);
   const edited = structuredClone(unwrapped.content ?? []);
   edited[2] = { type: "paragraph", content: [{ type: "text", text: "Page two, edited" }] };
+  edited[3].content![2] = { type: "text", text: "break, edited" };
   applyRichDocumentToOoxml(parsed, { type: "doc", content: edited });
   const out = serializeDocumentXml(parsed);
   check(
     "the break is saved back exactly as Word wrote it",
-    out.includes('<w:bookmarkStart w:id="1" w:name="two"/>' + pageBreak) && out.includes("Page two, edited"),
+    out.includes('<w:bookmarkStart w:id="1" w:name="two"/>' + pageBreak) &&
+      out.includes("Page two, edited") &&
+      out.includes('<w:r><w:t>Mid</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>break, edited</w:t></w:r>'),
     out,
   );
 }

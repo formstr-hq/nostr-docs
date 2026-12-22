@@ -42,6 +42,62 @@ export const INLINE_OBJECT = "\uFFFC";
 /** Run content the editor shows as an inline object. */
 const NOTE_REFERENCES = new Set(["footnoteReference", "endnoteReference"]);
 
+/** Whether a run holds a page or column break. */
+function hasHardBreak(run: Element): boolean {
+  for (let i = 0; i < run.childNodes.length; i += 1) {
+    const child = run.childNodes.item(i);
+    if (child && isElement(child) && child.localName === "br" && ["page", "column"].includes(wAttr(child, "type") ?? "")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * A run with a page or column break, split around it: its text parts as
+ * runs with the same properties, each break as an inline object (written
+ * back as a run of its own, which Word reads the same). Null when a part
+ * isn't something the editor reads.
+ */
+function splitBreakRun(run: Element): OoxmlRun[] | null {
+  const doc = run.ownerDocument;
+  if (!doc) return null;
+  const rPr = firstElement(run, "rPr");
+  const runs: OoxmlRun[] = [];
+  let part: Element | null = null;
+  const flush = () => {
+    if (!part) return true;
+    const parsed = parseRun(part);
+    part = null;
+    if (!parsed) return false;
+    if (parsed.text) runs.push(parsed);
+    return true;
+  };
+  const newRun = () => {
+    const element = doc.createElementNS(W_NS, "w:r");
+    if (rPr) element.appendChild(rPr.cloneNode(true));
+    return element;
+  };
+  for (let i = 0; i < run.childNodes.length; i += 1) {
+    const child = run.childNodes.item(i);
+    if (!child || !isElement(child) || child.localName === "rPr") continue;
+    if (child.localName === "br" && ["page", "column"].includes(wAttr(child, "type") ?? "")) {
+      if (!flush()) return null;
+      const element = newRun();
+      element.appendChild(child.cloneNode(true));
+      runs.push({
+        text: INLINE_OBJECT,
+        rawXml: outerXml(element),
+        ...(rPr ? { rPrXml: innerXml(rPr) } : {}),
+      });
+      continue;
+    }
+    part ??= newRun();
+    part.appendChild(child.cloneNode(true));
+  }
+  return flush() ? runs : null;
+}
+
 /** A run holding only a footnote or endnote reference (and its properties). */
 function noteReferenceRun(run: Element): boolean {
   let reference = false;
@@ -357,12 +413,21 @@ function parseParagraph(
       });
       continue;
     }
+    if (hasHardBreak(child)) {
+      const parts = splitBreakRun(child);
+      if (!parts) return null;
+      runs.push(...parts);
+      continue;
+    }
     const run = parseRun(child);
     if (!run) return null;
     if (run.text.length > 0 || run.rPrXml) runs.push(run);
   }
   // A field left open goes on into the next paragraph.
   if (field) return null;
+  // A paragraph that only breaks the page stays whole: it is a page break block.
+  const isBreak = (run: OoxmlRun) => /<w:br\b/.test(run.rawXml ?? "");
+  if (runs.some(isBreak) && runs.every((run) => isBreak(run) || !run.text)) return null;
 
   return {
     kind: "paragraph",

@@ -2,8 +2,9 @@ import { Node, mergeAttributes } from "@tiptap/core";
 
 /**
  * An inline piece of a Word paragraph the editor keeps as Word wrote it: a
- * footnote or endnote reference. It shows as Word's superscript number, with
- * the note's text on hover; its raw XML goes back into the file unchanged.
+ * footnote or endnote reference (Word's superscript number, the note's text
+ * on hover) or a page or column break inside a line of text (a marked line).
+ * Its raw XML goes back into the file unchanged.
  */
 export const OoxmlInline = Node.create({
   name: "ooxmlInline",
@@ -30,6 +31,18 @@ export const OoxmlInline = Node.create({
 
   renderHTML({ node, HTMLAttributes }) {
     const { kind, mark, note } = node.attrs as { kind: string; mark: string; note: string | null };
+    if (kind === "pageBreak" || kind === "columnBreak") {
+      // Word breaks the page (or column) here; the text after it goes on.
+      return [
+        "span",
+        mergeAttributes(HTMLAttributes, {
+          "data-ooxml-inline": "true",
+          "data-break": kind === "pageBreak" ? "page" : "column",
+          class: "ooxml-break",
+          title: kind === "pageBreak" ? "Page break" : "Column break",
+        }),
+      ];
+    }
     const what = kind === "endnote" ? "Endnote" : kind === "footnote" ? "Footnote" : "Word content";
     return [
       "sup",
@@ -43,6 +56,7 @@ export const OoxmlInline = Node.create({
   },
 
   renderText({ node }) {
+    if (node.attrs.kind === "pageBreak" || node.attrs.kind === "columnBreak") return "\n";
     return node.attrs.mark ? `[${node.attrs.mark}]` : "";
   },
 

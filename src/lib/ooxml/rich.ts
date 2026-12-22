@@ -30,6 +30,8 @@ function marksForRun(run: OoxmlRun): JSONContent["marks"] | undefined {
 /** An inline object kept as Word wrote it (a footnote or endnote reference). */
 function inlineObject(run: OoxmlRun): JSONContent {
   const xml = run.rawXml ?? "";
+  const hardBreak = /<w:br\b[^>]*w:type="(page|column)"/.exec(xml)?.[1];
+  if (hardBreak) return { type: "ooxmlInline", attrs: { xml, kind: `${hardBreak}Break` } };
   const reference = /<w:(footnote|endnote)Reference\b([^>]*)>/.exec(xml);
   return {
     type: "ooxmlInline",

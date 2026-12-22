@@ -553,3 +553,23 @@
   /* Raised like Word's, without pushing its line down. */
   line-height: 0;
 }
+
+/* A page or column break inside a line of Word text. */
+.ooxml-break {
+  display: block;
+  margin: 0.4em 0;
+  border-top: 1px dashed rgba(128, 128, 128, 0.6);
+  line-height: 0;
+}
+.ooxml-break::after {
+  content: "Page break";
+  position: relative;
+  top: -0.6em;
+  padding: 0 6px;
+  font-size: 0.7rem;
+  opacity: 0.6;
+  background: inherit;
+}
+.ooxml-break[data-break="column"]::after {
+  content: "Column break";
+}
