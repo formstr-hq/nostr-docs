@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DEFAULT_PAGE_LAYOUT, normalizePageLayout } from "../src/lib/docLayout";
+import { tableLook, tableStylesFromXml } from "../src/lib/ooxml/tables";
 import { charStyleLooks, cssLineHeight, documentDefaultsFromStyles, styleLooks } from "../src/lib/ooxml/styles";
 import { docxToRichDocument } from "../src/lib/docxToDocument";
 import { applyListNumbering } from "../src/lib/ooxml/lists";
@@ -1262,6 +1263,83 @@ for (const fixture of fixtures) {
       moved.includes('<w:ind w:left="360" w:firstLine="720"/>') &&
       moved.includes('<w:ind w:right="360"/>'),
     moved,
+  );
+}
+
+{
+  console.log("\n== Word table looks ==");
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const line = (side: string, color: string, val = "single") => `<w:${side} w:val="${val}" w:sz="4" w:space="0" w:color="${color}"/>`;
+  const stylesXml =
+    `<w:styles ${NS}>` +
+    '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:tblPr><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>' +
+    '<w:style w:type="table" w:styleId="Grid4"><w:basedOn w:val="TableNormal"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>' +
+    `<w:tblPr><w:tblStyleRowBandSize w:val="1"/><w:tblBorders>${["top", "left", "bottom", "right", "insideH", "insideV"].map((side) => line(side, "8EAADB")).join("")}</w:tblBorders></w:tblPr>` +
+    `<w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:color w:val="FFFFFF"/></w:rPr><w:tcPr><w:tcBorders>${line("top", "4472C4")}${line("bottom", "4472C4")}${line("left", "4472C4")}${line("right", "4472C4")}<w:insideV w:val="nil"/></w:tcBorders><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr></w:tblStylePr>` +
+    '<w:tblStylePr w:type="firstCol"><w:rPr><w:b/></w:rPr></w:tblStylePr>' +
+    '<w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3"/></w:tcPr></w:tblStylePr>' +
+    "</w:style></w:styles>";
+  const cell = (text: string, tcPr = "") => `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ""}<w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+  const xml =
+    `<w:document ${NS}><w:body><w:tbl><w:tblPr><w:tblStyle w:val="Grid4"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr>` +
+    '<w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="3000"/></w:tblGrid>' +
+    `<w:tr><w:trPr><w:trHeight w:val="400"/></w:trPr>${cell("Metric")}${cell("Q3")}</w:tr>` +
+    `<w:tr>${cell("Users")}${cell("12", '<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/><w:vAlign w:val="center"/>')}</w:tr>` +
+    `<w:tr>${cell("Both", '<w:gridSpan w:val="2"/>')}</w:tr>` +
+    "</w:tbl></w:body></w:document>";
+  const parsed = parseDocumentXml(xml);
+  const table = parsed.blocks[0] as OoxmlTable;
+  const look = tableLook(table, tableStylesFromXml(stylesXml), { fontFamily: "Calibri", fontSizePt: 12 });
+  const header = "0.5pt solid #4472C4";
+  const grid = "0.5pt solid #8EAADB";
+  check(
+    "a table looks as its Word table style draws it",
+    JSON.stringify(look) ===
+      JSON.stringify({
+        columnsPx: [100, 200],
+        table: { padPt: [0, 5.4, 0, 5.4], cellAfterPt: 0, cellLine: cssLineHeight({ rule: "auto", multiple: 1 }, "Calibri", 12) },
+        rows: [
+          {
+            heightPt: 20,
+            cells: [
+              { fill: "#4472C4", color: "#FFFFFF", bold: true, borders: { top: header, bottom: header, left: header } },
+              { fill: "#4472C4", color: "#FFFFFF", bold: true, borders: { top: header, right: header, bottom: header } },
+            ],
+          },
+          {
+            cells: [
+              { fill: "#D9E2F3", bold: true, borders: { top: grid, right: grid, bottom: grid, left: grid } },
+              { fill: "#FF0000", borders: { top: grid, right: grid, bottom: grid, left: grid }, valign: "middle" },
+            ],
+          },
+          { cells: [{ bold: true, borders: { top: grid, right: grid, bottom: grid, left: grid } }] },
+        ],
+      }),
+    JSON.stringify(look),
+  );
+  const doc = ooxmlToRichDocument(parsed, { tableLook: () => look });
+  const node = doc.content?.[0];
+  check(
+    "the table, its rows and cells carry the look and Word's column widths",
+    JSON.stringify(node?.attrs) === JSON.stringify({ wordTable: look.table }) &&
+      JSON.stringify(node?.content?.[0]?.attrs) === '{"wordRow":{"heightPt":20}}' &&
+      JSON.stringify(node?.content?.[0]?.content?.[1]?.attrs) === JSON.stringify({ colwidth: [200], wordCell: look.rows[0].cells[1] }) &&
+      JSON.stringify(node?.content?.[2]?.content?.[0]?.attrs) === JSON.stringify({ colspan: 2, colwidth: [100, 200], wordCell: look.rows[2].cells[0] }),
+    JSON.stringify(node?.content?.map((row) => [row.attrs, row.content?.map((c) => c.attrs)])),
+  );
+  const save = (content: JSONContent[]) => {
+    const target = parseDocumentXml(xml);
+    applyRichDocumentToOoxml(target, { type: "doc", attrs: { ooxmlVersion: 2 }, content });
+    return serializeDocumentXml(target);
+  };
+  check("an untouched styled table saves exactly", save(structuredClone(doc.content ?? [])) === xml);
+  const edited = structuredClone(doc.content ?? []);
+  edited[0].content![1].content![1].content = [{ type: "paragraph", content: [{ type: "text", text: "15" }] }];
+  const out = save(edited);
+  check(
+    "editing a cell keeps the table's own XML",
+    out === xml.replace("<w:t>12</w:t>", "<w:t>15</w:t>"),
+    out,
   );
 }
 

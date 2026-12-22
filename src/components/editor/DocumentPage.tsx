@@ -61,16 +61,32 @@ function wordSpacing(word: NonNullable<PageLayout["word"]>) {
     },
     // Word's list styles put no space between items, only after the list.
     "&& ul, && ol": { marginTop: 0, marginBottom: `${word.spaceAfterPt}pt` },
-    "&& li > p, && td p, && th p": { paddingTop: 0, paddingBottom: 0 },
+    "&& li > p": { paddingTop: 0, paddingBottom: 0 },
+    // Word's tables: no space around them, its cell padding (5.4pt at the
+    // sides unless the table says otherwise), and in cells the spacing the
+    // table style gives paragraphs. A table made here is saved with single
+    // black lines; in one from Word, lines it leaves out show as faint
+    // gridlines, as Word shows them, so the cells stay visible to edit.
+    "&& .tableWrapper": { margin: 0 },
+    "&& td, && th": {
+      padding: "var(--word-cell-pad, 0 5.4pt)",
+      minWidth: 0,
+      border: "0.5pt solid #000000",
+    },
+    "&& table[data-word-table] td, && table[data-word-table] th": {
+      border: "1px dashed rgba(128, 128, 128, 0.35)",
+    },
+    "&& td p, && th p": {
+      paddingTop: `var(--word-cell-before, ${word.spaceBeforePt}pt)`,
+      paddingBottom: `var(--word-cell-after, ${word.spaceAfterPt}pt)`,
+      lineHeight: "var(--word-cell-line, inherit)",
+    },
     // Word's Hyperlink style; a colour the document sets on the text wins.
     "&& a": { color: "#0563C1" },
     ...wordStyleRules(word.styles ?? {}),
     ...charStyleRules(word.charStyles ?? {}),
     // In lists and table cells, as for plain paragraphs, no space around items.
-    "&& li > p[data-word-style], && td p[data-word-style], && th p[data-word-style]": {
-      paddingTop: 0,
-      paddingBottom: 0,
-    },
+    "&& li > p[data-word-style]": { paddingTop: 0, paddingBottom: 0 },
   };
 }
 

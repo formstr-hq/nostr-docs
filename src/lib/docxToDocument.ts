@@ -12,6 +12,7 @@ import { isHorizontalLine } from "./ooxml/rule";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
 import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
 import { readThemeFonts } from "./ooxml/theme";
+import { tableLook, tableStylesFromXml } from "./ooxml/tables";
 import { cssLineHeight, readCharStyleLooks, readDocumentDefaults, readStyleLooks } from "./ooxml/styles";
 import { readNumbering } from "./ooxml/numbering";
 import { readWordStyles } from "./ooxml/paragraphStyles";
@@ -136,7 +137,10 @@ export async function docxToRichDocument(
   // A plain paragraph as Word draws it, and each style the body uses.
   const defaults = await readDocumentDefaults(pkg, parsed.themeFonts ?? {});
   const styleLooks = await readStyleLooks(pkg, parsed.themeFonts ?? {}, usedParagraphStyles(parsed));
+  const tableStyles = tableStylesFromXml(pkg.hasPart("word/styles.xml") ? await pkg.text("word/styles.xml") : undefined);
   const body = ooxmlToRichDocument(parsed, {
+    tableLook: (table) =>
+      tableLook(table, tableStyles, { fontFamily: defaults.fontFamily, fontSizePt: defaults.fontSizePt }),
     sectionBreak: (index) => ({ ...(setups[index] ?? {}) }),
     noteText: (kind, id) => notes.get(`${kind}:${id}`) ?? "",
     paragraphFont: (styleId) => {

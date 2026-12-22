@@ -1,3 +1,4 @@
+import type { WordCellLook, WordTableLook } from "../../../lib/ooxml/tables";
 import { Extension } from "@tiptap/core";
 import { FontFamily } from "@tiptap/extension-font-family";
 import { cssFontFamily } from "../../../lib/docLayout";
@@ -36,6 +37,43 @@ export const VerticalAlign = Extension.create({
 
 type WordLayout = { before?: number; after?: number; line?: number; firstLine?: number };
 
+const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+const css = (value: unknown) => (typeof value === "string" && /^[\w.#\s-]{1,60}$/.test(value) ? value : undefined);
+
+/** How Word draws a table: padding and the table style's paragraph spacing, as CSS variables the page reads. */
+function tableStyle(look: Partial<WordTableLook["table"]> | null | undefined): string {
+  if (!look || typeof look !== "object") return "";
+  const pad = Array.isArray(look.padPt) && look.padPt.length === 4 && look.padPt.every((v) => num(v) != null) ? look.padPt : undefined;
+  return [
+    pad && `--word-cell-pad: ${pad.map((v) => `${v}pt`).join(" ")}`,
+    num(look.cellBeforePt) != null && `--word-cell-before: ${look.cellBeforePt}pt`,
+    num(look.cellAfterPt) != null && `--word-cell-after: ${look.cellAfterPt}pt`,
+    num(look.cellLine) != null && `--word-cell-line: ${look.cellLine}`,
+    look.align === "center" && "margin-left: auto; margin-right: auto",
+    look.align === "right" && "margin-left: auto; margin-right: 0",
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
+/** A cell's fill, borders and the table style's text formatting for it. */
+function cellStyle(look: Partial<WordCellLook> | null | undefined): string {
+  if (!look || typeof look !== "object") return "";
+  const borders = look.borders && typeof look.borders === "object" ? look.borders : {};
+  return [
+    css(look.fill)?.startsWith("#") && `background-color: ${look.fill}`,
+    css(look.color)?.startsWith("#") && `color: ${look.color}`,
+    look.bold === true && "font-weight: 700",
+    look.bold === false && "font-weight: 400",
+    look.italic === true && "font-style: italic",
+    look.italic === false && "font-style: normal",
+    ...(["top", "right", "bottom", "left"] as const).map((side) => css(borders[side]) && `border-${side}: ${borders[side]}`),
+    (look.valign === "middle" || look.valign === "bottom") && `vertical-align: ${look.valign}`,
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
 /**
  * Document-level facts about a page imported from Word, kept with its
  * content: `ooxmlVersion` is how the import read it (see OOXML_IMPORT_VERSION),
@@ -63,6 +101,49 @@ export const OoxmlDocAttrs = Extension.create({
             parseHTML: (element: HTMLElement) => element.getAttribute("data-word-char"),
             renderHTML: (attributes: { wordStyle?: string | null }) =>
               attributes.wordStyle ? { "data-word-char": attributes.wordStyle } : {},
+          },
+        },
+      },
+      {
+        types: ["table"],
+        attributes: {
+          wordTable: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: () => null,
+            renderHTML: (attributes: { wordTable?: WordTableLook["table"] | null }) => {
+              if (!attributes.wordTable) return {};
+              const style = tableStyle(attributes.wordTable);
+              return { "data-word-table": "", ...(style ? { style } : {}) };
+            },
+          },
+        },
+      },
+      {
+        types: ["tableRow"],
+        attributes: {
+          wordRow: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: () => null,
+            renderHTML: (attributes: { wordRow?: { heightPt?: number } | null }) => {
+              const height = num(attributes.wordRow?.heightPt);
+              return height ? { style: `height: ${height}pt` } : {};
+            },
+          },
+        },
+      },
+      {
+        types: ["tableCell", "tableHeader"],
+        attributes: {
+          wordCell: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: () => null,
+            renderHTML: (attributes: { wordCell?: WordCellLook | null }) => {
+              const style = cellStyle(attributes.wordCell);
+              return style ? { style } : {};
+            },
           },
         },
       },

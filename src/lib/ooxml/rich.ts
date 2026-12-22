@@ -9,6 +9,7 @@ import { HORIZONTAL_LINE, isHorizontalLine } from "./rule";
 import { runFont, runFormatOf, runHalfPoints } from "./runFormat";
 import type { ThemeFonts } from "./theme";
 import { cssLineHeight } from "./styles";
+import type { WordTableLook } from "./tables";
 
 export function headingLevel(styleId: string | undefined): number | null {
   if (!styleId) return null;
@@ -284,20 +285,36 @@ function listNodes(
   return out;
 }
 
-function tableNode(table: OoxmlTable, options: RunMarkOptions): JSONContent {
+function tableNode(table: OoxmlTable, options: RunMarkOptions, look?: WordTableLook): JSONContent {
   return {
     type: "table",
-    content: table.rows.map((row) => ({
-      type: "tableRow",
-      content: row.cells.map((cell) => {
-        const content = cell.paragraphs.map((paragraph) => paragraphNode(paragraph, options));
-        return {
-          type: "tableCell",
-          ...(cell.colspan ? { attrs: { colspan: cell.colspan } } : {}),
-          content: content.length > 0 ? content : [{ type: "paragraph" }],
-        };
-      }),
-    })),
+    ...(look ? { attrs: { wordTable: look.table } } : {}),
+    content: table.rows.map((row, r) => {
+      const rowLook = look?.rows[r];
+      let column = 0;
+      return {
+        type: "tableRow",
+        ...(rowLook?.heightPt ? { attrs: { wordRow: { heightPt: rowLook.heightPt } } } : {}),
+        content: row.cells.map((cell, c) => {
+          const content = cell.paragraphs.map((paragraph) => paragraphNode(paragraph, options));
+          const span = cell.colspan ?? 1;
+          // Word's column widths, when the grid gives every column of the cell.
+          const widths = look?.columnsPx.slice(column, column + span);
+          column += span;
+          const cellLook = rowLook?.cells[c];
+          const attrs = {
+            ...(cell.colspan ? { colspan: cell.colspan } : {}),
+            ...(widths && widths.length === span && widths.every((width) => width > 0) ? { colwidth: widths } : {}),
+            ...(cellLook && Object.keys(cellLook).length > 0 ? { wordCell: cellLook } : {}),
+          };
+          return {
+            type: "tableCell",
+            ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
+            content: content.length > 0 ? content : [{ type: "paragraph" }],
+          };
+        }),
+      };
+    }),
   };
 }
 
@@ -363,6 +380,8 @@ export function ooxmlToRichDocument(
     noteText?: (kind: string, id: string) => string;
     /** The font and size a paragraph of a style is drawn in (for line spacing). */
     paragraphFont?: RunMarkOptions["paragraphFont"];
+    /** How Word draws a table (widths, padding, borders, fills). */
+    tableLook?: (table: OoxmlTable) => WordTableLook | undefined;
   } = {},
 ): JSONContent {
   const content: JSONContent[] = [];
@@ -407,7 +426,7 @@ export function ooxmlToRichDocument(
     }
 
     if (block.kind === "table") {
-      content.push(tableNode(block, marks));
+      content.push(tableNode(block, marks, options.tableLook?.(block)));
       index += 1;
       continue;
     }
