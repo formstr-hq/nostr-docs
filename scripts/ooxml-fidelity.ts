@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DEFAULT_PAGE_LAYOUT, normalizePageLayout } from "../src/lib/docLayout";
-import { cssLineHeight, documentDefaultsFromStyles, styleLooks } from "../src/lib/ooxml/styles";
+import { charStyleLooks, cssLineHeight, documentDefaultsFromStyles, styleLooks } from "../src/lib/ooxml/styles";
 import { docxToRichDocument } from "../src/lib/docxToDocument";
 import { applyListNumbering } from "../src/lib/ooxml/lists";
 import { numberingFromXml } from "../src/lib/ooxml/numbering";
@@ -1165,6 +1165,47 @@ for (const fixture of fixtures) {
     out.includes("<w:p><w:r><w:t>After heading</w:t></w:r></w:p>") &&
       out.includes('<w:p><w:pPr><w:pStyle w:val="Quiet"/></w:pPr><w:r><w:t>More quiet</w:t></w:r></w:p>'),
     out,
+  );
+}
+
+{
+  console.log("\n== Word character style looks ==");
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const stylesXml =
+    `<w:styles ${NS}>` +
+    '<w:style w:type="character" w:styleId="Hyperlink"><w:rPr><w:i/><w:color w:val="4F81BD" w:themeColor="accent1"/><w:u w:val="single"/></w:rPr></w:style>' +
+    '<w:style w:type="character" w:styleId="Loud"><w:basedOn w:val="Hyperlink"/><w:rPr><w:b/><w:i w:val="0"/><w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Normal"><w:rPr><w:b/></w:rPr></w:style>' +
+    "</w:styles>";
+  const looks = charStyleLooks(stylesXml, { major: "Calibri Light" }, ["Hyperlink", "Loud", "Normal"]);
+  check(
+    "a character style's look states only what its chain sets",
+    JSON.stringify(looks) ===
+      JSON.stringify({
+        Hyperlink: { italic: true, underline: true, color: "#4F81BD" },
+        Loud: { italic: false, underline: true, color: "#4F81BD", fontFamily: "Calibri Light", bold: true },
+      }),
+    JSON.stringify(looks),
+  );
+  const doc = ooxmlToRichDocument(
+    parseDocumentXml(`<w:document ${NS}><w:body><w:p><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>styled</w:t></w:r></w:p></w:body></w:document>`),
+  );
+  check(
+    "text carries the character style it is drawn in",
+    JSON.stringify(doc.content?.[0]?.content?.[0]?.marks) === '[{"type":"textStyle","attrs":{"wordStyle":"Hyperlink"}}]',
+    JSON.stringify(doc.content?.[0]?.content?.[0]?.marks),
+  );
+  const kept = normalizePageLayout({ ...DEFAULT_PAGE_LAYOUT, word: { spaceBeforePt: 0, spaceAfterPt: 8, charStyles: { ...looks, "x]": { bold: true } } } });
+  check(
+    "character looks are kept with the page, safe ids only",
+    // Same looks, whatever order normalising writes their keys in.
+    JSON.stringify(kept.word?.charStyles, (_key, value) =>
+      value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort()) : value,
+    ) ===
+      JSON.stringify(looks, (_key, value) =>
+        value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort()) : value,
+      ),
+    JSON.stringify(kept.word?.charStyles),
   );
 }
 

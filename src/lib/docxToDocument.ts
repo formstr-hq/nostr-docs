@@ -12,7 +12,7 @@ import { isHorizontalLine } from "./ooxml/rule";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
 import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
 import { readThemeFonts } from "./ooxml/theme";
-import { cssLineHeight, readDocumentDefaults, readStyleLooks } from "./ooxml/styles";
+import { cssLineHeight, readCharStyleLooks, readDocumentDefaults, readStyleLooks } from "./ooxml/styles";
 import { readNumbering } from "./ooxml/numbering";
 import { readWordStyles } from "./ooxml/paragraphStyles";
 import { applyListNumbering } from "./ooxml/lists";
@@ -29,6 +29,17 @@ function usedParagraphStyles(parsed: OoxmlDocument): Set<string> {
   }
   for (const [id, style] of parsed.wordStyles ?? []) {
     if (style.type === "paragraph" && /^Normal$/i.test(id)) ids.delete(id);
+  }
+  return ids;
+}
+
+/** The character styles the body's text uses. */
+function usedCharacterStyles(parsed: OoxmlDocument): Set<string> {
+  const ids = new Set<string>();
+  const add = (paragraph: OoxmlParagraph) => paragraph.runs.forEach((run) => run.styleId && ids.add(run.styleId));
+  for (const block of parsed.blocks) {
+    if (block.kind === "paragraph") add(block);
+    else if (block.kind === "table") block.rows.forEach((row) => row.cells.forEach((cell) => cell.paragraphs.forEach(add)));
   }
   return ids;
 }
@@ -166,6 +177,7 @@ export async function docxToRichDocument(
       spaceBeforePt: defaults.spaceBeforePt,
       spaceAfterPt: defaults.spaceAfterPt,
       styles: await readStyleLooks(pkg, parsed.themeFonts ?? {}, usedParagraphStyles(parsed)),
+      charStyles: await readCharStyleLooks(pkg, parsed.themeFonts ?? {}, usedCharacterStyles(parsed)),
     },
   };
 

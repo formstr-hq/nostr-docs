@@ -53,6 +53,8 @@ function marksForRun(run: OoxmlRun, options: RunMarkOptions = {}): JSONContent["
     ...(halfPoints ? { fontSize: `${halfPoints / 2}pt` } : {}),
     ...(format?.background ? { backgroundColor: format.background } : {}),
     ...(format?.verticalAlign ? { verticalAlign: format.verticalAlign } : {}),
+    // The character style it is drawn in (see the page's Word style looks).
+    ...(!legacy && run.styleId ? { wordStyle: run.styleId } : {}),
   };
   if (Object.keys(style).length > 0) marks.push({ type: "textStyle", attrs: style });
   if (run.href) marks.push({ type: "link", attrs: { href: run.href } });

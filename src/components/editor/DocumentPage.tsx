@@ -65,12 +65,35 @@ function wordSpacing(word: NonNullable<PageLayout["word"]>) {
     // Word's Hyperlink style; a colour the document sets on the text wins.
     "&& a": { color: "#0563C1" },
     ...wordStyleRules(word.styles ?? {}),
+    ...charStyleRules(word.charStyles ?? {}),
     // In lists and table cells, as for plain paragraphs, no space around items.
     "&& li > p[data-word-style], && td p[data-word-style], && th p[data-word-style]": {
       paddingTop: 0,
       paddingBottom: 0,
     },
   };
+}
+
+/**
+ * One rule per Word character style. Formatting set on the text itself is an
+ * inline style on the same element, so it still wins, as in Word.
+ */
+function charStyleRules(styles: NonNullable<WordPresentation["charStyles"]>) {
+  const rules: Record<string, Record<string, string | number>> = {};
+  for (const [id, look] of Object.entries(styles)) {
+    const decoration = [look.underline && "underline", look.strike && "line-through"].filter(Boolean).join(" ");
+    rules[`&& [data-word-char="${id}"]`] = {
+      ...(look.fontFamily ? { fontFamily: cssFontFamily(look.fontFamily) } : {}),
+      ...(look.fontSizePt ? { fontSize: `${look.fontSizePt}pt` } : {}),
+      ...(look.bold !== undefined ? { fontWeight: look.bold ? 700 : 400 } : {}),
+      ...(look.italic !== undefined ? { fontStyle: look.italic ? "italic" : "normal" } : {}),
+      ...(look.caps !== undefined ? { textTransform: look.caps ? "uppercase" : "none" } : {}),
+      ...(look.color ? { color: look.color } : {}),
+      ...(look.underline !== undefined || look.strike !== undefined ? { textDecoration: decoration || "none" } : {}),
+      ...(look.verticalAlign ? { verticalAlign: look.verticalAlign, fontSize: "0.67em", lineHeight: 0 } : {}),
+    };
+  }
+  return rules;
 }
 
 /**

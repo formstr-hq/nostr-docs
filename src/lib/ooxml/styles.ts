@@ -229,3 +229,74 @@ export async function readStyleLooks(pkg: DocxPackage, theme: ThemeFonts, ids: I
   const part = "word/styles.xml";
   return styleLooks(pkg.hasPart(part) ? await pkg.text(part) : undefined, theme, ids);
 }
+
+/** What a character style (w:rStyle) sets; only what it states. */
+export interface WordCharLook {
+  fontFamily?: string;
+  fontSizePt?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  caps?: boolean;
+  /** "#RRGGBB" */
+  color?: string;
+  verticalAlign?: "super" | "sub";
+}
+
+/** The look of each named character style, resolved through its basedOn chain. */
+export function charStyleLooks(
+  stylesXml: string | undefined,
+  theme: ThemeFonts,
+  ids: Iterable<string>,
+): Record<string, WordCharLook> {
+  const looks: Record<string, WordCharLook> = {};
+  if (!stylesXml) return looks;
+  const styles = new Map<string, { basedOn?: string; rPr?: string; type?: string }>();
+  for (const match of stylesXml.matchAll(/<w:style\b([^>]*)>([\s\S]*?)<\/w:style>/g)) {
+    const id = attr(match[1], "styleId");
+    if (!id) continue;
+    styles.set(id, {
+      type: attr(match[1], "type"),
+      basedOn: attr(/<w:basedOn\b[^>]*>/.exec(match[2])?.[0], "val"),
+      rPr: inner(match[2], "rPr"),
+    });
+  }
+  for (const id of ids) {
+    if (styles.get(id)?.type !== "character") continue;
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    for (let current: string | undefined = id; current && !seen.has(current); ) {
+      const style = styles.get(current);
+      if (!style) break;
+      seen.add(current);
+      chain.unshift(style.rPr ?? "");
+      current = style.basedOn;
+    }
+    const look: WordCharLook = {};
+    for (const rPr of chain) {
+      const font = runFont(rPr, theme);
+      if (font) look.fontFamily = font;
+      const half = runHalfPoints(rPr);
+      if (half) look.fontSizePt = half / 2;
+      for (const [name, key] of [["b", "bold"], ["i", "italic"], ["strike", "strike"], ["caps", "caps"]] as const) {
+        const value = onOff(rPr, name);
+        if (value !== undefined) look[key] = value;
+      }
+      const u = attr(/<w:u\b[^>]*>/.exec(rPr)?.[0], "val");
+      if (/<w:u\b/.test(rPr)) look.underline = u !== "none";
+      const color = attr(/<w:color\b[^>]*>/.exec(rPr)?.[0], "val");
+      if (color && /^[0-9a-f]{6}$/i.test(color)) look.color = `#${color.toUpperCase()}`;
+      const vert = attr(/<w:vertAlign\b[^>]*>/.exec(rPr)?.[0], "val");
+      if (vert === "superscript") look.verticalAlign = "super";
+      else if (vert === "subscript") look.verticalAlign = "sub";
+    }
+    looks[id] = look;
+  }
+  return looks;
+}
+
+export async function readCharStyleLooks(pkg: DocxPackage, theme: ThemeFonts, ids: Iterable<string>) {
+  const part = "word/styles.xml";
+  return charStyleLooks(pkg.hasPart(part) ? await pkg.text(part) : undefined, theme, ids);
+}

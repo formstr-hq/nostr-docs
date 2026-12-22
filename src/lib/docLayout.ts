@@ -1,4 +1,4 @@
-import type { WordStyleLook } from "./ooxml/styles";
+import type { WordCharLook, WordStyleLook } from "./ooxml/styles";
 import type { JSONContent } from "@tiptap/core";
 
 /**
@@ -128,6 +128,27 @@ export interface WordPresentation {
   spaceAfterPt: number;
   /** The look of each Word paragraph style the page uses, by style id. */
   styles?: Record<string, WordStyleLook>;
+  /** The look of each Word character style the page uses, by style id. */
+  charStyles?: Record<string, WordCharLook>;
+}
+
+function normalizeCharStyles(input: unknown): Record<string, WordCharLook> | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const out: Record<string, WordCharLook> = {};
+  for (const [id, raw] of Object.entries(input as Record<string, Partial<WordCharLook>>)) {
+    if (!STYLE_ID.test(id) || !raw || typeof raw !== "object") continue;
+    const look: WordCharLook = {};
+    const font = typeof raw.fontFamily === "string" ? raw.fontFamily.replace(/["\\;<>{}]/g, "").trim().slice(0, 64) : "";
+    if (font) look.fontFamily = font;
+    if (Number.isFinite(Number(raw.fontSizePt)) && raw.fontSizePt) look.fontSizePt = clamp(Number(raw.fontSizePt), 1, 200, 11);
+    for (const key of ["bold", "italic", "underline", "strike", "caps"] as const) {
+      if (typeof raw[key] === "boolean") look[key] = raw[key];
+    }
+    if (typeof raw.color === "string" && /^#[0-9A-Fa-f]{6}$/.test(raw.color)) look.color = raw.color;
+    if (raw.verticalAlign === "super" || raw.verticalAlign === "sub") look.verticalAlign = raw.verticalAlign;
+    out[id] = look;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 const STYLE_ID = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -428,6 +449,7 @@ export function normalizePageLayout(input: unknown): PageLayout {
             spaceBeforePt: clamp(Number(raw.word.spaceBeforePt), 0, 200, 0),
             spaceAfterPt: clamp(Number(raw.word.spaceAfterPt), 0, 200, 0),
             ...(normalizeWordStyles(raw.word.styles) ? { styles: normalizeWordStyles(raw.word.styles) } : {}),
+            ...(normalizeCharStyles(raw.word.charStyles) ? { charStyles: normalizeCharStyles(raw.word.charStyles) } : {}),
           },
         }
       : {}),
