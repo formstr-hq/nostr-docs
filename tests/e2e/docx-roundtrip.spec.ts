@@ -56,7 +56,9 @@ test("imports, edits and exports a DOCX with headers preserved", async ({ page }
   const latest = documentEvents.sort(
     (a, b) => a.created_at - b.created_at,
   ).at(-1);
-  expect(latest?.content.length ?? Infinity).toBeLessThan(20_000);
+  // The page alone, with its Word formatting, is about 22k; the 13.7k package
+  // inlined would add about 24k more once encoded and encrypted.
+  expect(latest?.content.length ?? Infinity).toBeLessThan(30_000);
   // The original header/footer should be projected into the page layout.
   await expect(
     page.getByText("NORTHWIND STUDIO", { exact: true }).first(),
