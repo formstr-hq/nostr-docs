@@ -5,6 +5,7 @@ import {
   blockStyleToCss,
   cssFontFamily,
   fixedPageMargins,
+  wordBandPlace,
   type WordPresentation,
   getBaseTypography,
   getPageDimensions,
@@ -282,6 +283,7 @@ export function DocumentPage({
           sectionPageCount={sectionPageCount}
           marginSx={marginSx}
           word={!!layout.word}
+          wordPlace={isFixed ? wordBandPlace(layout, "header") : undefined}
         />
         <Box
           data-pages-content
@@ -301,6 +303,7 @@ export function DocumentPage({
           sectionPageCount={sectionPageCount}
           marginSx={marginSx}
           word={!!layout.word}
+          wordPlace={isFixed ? wordBandPlace(layout, "footer") : undefined}
         />
       </Box>
     </Box>

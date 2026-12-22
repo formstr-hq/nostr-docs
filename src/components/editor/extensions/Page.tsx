@@ -11,7 +11,7 @@ import {
 import type { EditorState } from "@tiptap/pm/state";
 import { DocumentPage } from "../DocumentPage";
 import { HeaderFooterBand } from "../HeaderFooterBand";
-import { fixedPageMargins, type PageLayout } from "../../../lib/docLayout";
+import { fixedPageMargins, wordBandPlace, type PageLayout } from "../../../lib/docLayout";
 import { pageSections, sectionLayout } from "../../../lib/sections";
 import {
   gapSlot,
@@ -108,11 +108,23 @@ function PageGapBands({
   return (
     <>
       {createPortal(
-        <HeaderFooterBand band="footer" pageIndex={pageIndex} firstInSection={firstInSection} {...shared} />,
+        <HeaderFooterBand
+          band="footer"
+          pageIndex={pageIndex}
+          firstInSection={firstInSection}
+          wordPlace={wordBandPlace(layout, "footer")}
+          {...shared}
+        />,
         slot.foot,
       )}
       {createPortal(
-        <HeaderFooterBand band="header" pageIndex={pageIndex + 1} firstInSection={false} {...shared} />,
+        <HeaderFooterBand
+          band="header"
+          pageIndex={pageIndex + 1}
+          firstInSection={false}
+          wordPlace={wordBandPlace(layout, "header")}
+          {...shared}
+        />,
         slot.head,
       )}
     </>

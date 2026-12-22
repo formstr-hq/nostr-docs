@@ -130,6 +130,12 @@ export interface WordPresentation {
   styles?: Record<string, WordStyleLook>;
   /** The look of each Word character style the page uses, by style id. */
   charStyles?: Record<string, WordCharLook>;
+  /**
+   * How far Word draws the header from the page's top edge and the footer
+   * from its bottom edge, in the margins (pt).
+   */
+  headerPt?: number;
+  footerPt?: number;
 }
 
 function normalizeCharStyles(input: unknown): Record<string, WordCharLook> | undefined {
@@ -450,6 +456,8 @@ export function normalizePageLayout(input: unknown): PageLayout {
             spaceAfterPt: clamp(Number(raw.word.spaceAfterPt), 0, 200, 0),
             ...(normalizeWordStyles(raw.word.styles) ? { styles: normalizeWordStyles(raw.word.styles) } : {}),
             ...(normalizeCharStyles(raw.word.charStyles) ? { charStyles: normalizeCharStyles(raw.word.charStyles) } : {}),
+            ...(typeof raw.word.headerPt === "number" ? { headerPt: clamp(raw.word.headerPt, 0, 400, 36) } : {}),
+            ...(typeof raw.word.footerPt === "number" ? { footerPt: clamp(raw.word.footerPt, 0, 400, 36) } : {}),
           },
         }
       : {}),
@@ -496,6 +504,23 @@ export function extractLegacyLayout(plaintext: string): {
 }
 
 /** Physical + CSS-pixel page dimensions for the given layout (96dpi). */
+/**
+ * Where a Word page's header or footer sits on a fixed page: its distance
+ * from the page edge inside a margin this deep (px). Undefined off Word pages.
+ */
+export function wordBandPlace(
+  layout: PageLayout,
+  band: "header" | "footer",
+): { marginPx: number; distancePx: number } | undefined {
+  const distancePt = band === "header" ? layout.word?.headerPt : layout.word?.footerPt;
+  if (distancePt === undefined) return undefined;
+  const marginIn = band === "header" ? layout.margins.top : layout.margins.bottom;
+  return {
+    marginPx: Math.max(0, Math.round(marginIn * 96)),
+    distancePx: Math.max(0, Math.round((distancePt * 96) / 72)),
+  };
+}
+
 /** A fixed page's margins in px, as its padding and its bands use them. */
 export function fixedPageMargins(layout: PageLayout) {
   const margin = (inches: number) => `${Math.max(0, Math.round(inches * 96))}px`;

@@ -430,6 +430,7 @@ export function HeaderFooterBand({
   sectionPageCount,
   marginSx,
   word = false,
+  wordPlace,
 }: {
   band: BandKind;
   pageIndex: number;
@@ -439,6 +440,12 @@ export function HeaderFooterBand({
   marginSx: Record<"top" | "right" | "bottom" | "left", PageSpacing>;
   /** A page from Word: the band is drawn like the body text, as Word draws it. */
   word?: boolean;
+  /**
+   * Where Word puts this band on a fixed page: `distancePx` from the page
+   * edge, in a margin `marginPx` deep. The text stays clear of the margin
+   * unless the band runs out of it, as in Word.
+   */
+  wordPlace?: { marginPx: number; distancePx: number };
 }) {
   const instance = useId();
   const editing = useContext(HeaderFooterEditingContext);
@@ -537,6 +544,20 @@ export function HeaderFooterBand({
               // Touch screens can't hover: keep the empty band discoverable.
               "@media (hover: none)": { opacity: active ? 1 : 0.6 },
             }
+          : wordPlace
+            ? {
+                position: "relative",
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: isHeader ? "flex-start" : "flex-end",
+                // Pulled from the text's edge to Word's distance from the page
+                // edge, and as tall as the rest of the margin at least, so the
+                // text moves only for a band that runs past it.
+                minHeight: `${Math.max(0, wordPlace.marginPx - wordPlace.distancePx)}px`,
+                ...(isHeader
+                  ? { mt: `${wordPlace.distancePx - wordPlace.marginPx}px` }
+                  : { mb: `${wordPlace.distancePx - wordPlace.marginPx}px` }),
+              }
           : {
               position: "relative",
               pb: isHeader ? 1 : 0,

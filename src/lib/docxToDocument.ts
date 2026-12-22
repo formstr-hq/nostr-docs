@@ -122,7 +122,10 @@ export async function docxToRichDocument(
   await resolveImageBlocks(parsed, pkg);
   // Sections: the first section's page setup is the document layout; later
   // sections store what differs (see lib/sections).
-  const sectionLayouts = allSectionElements(documentXml).map((sectPr) =>
+  const sectionElements = allSectionElements(documentXml);
+  // Where Word draws the header and footer in the first section's margins.
+  const firstMargins = sectionElements[0] ? sectionFromElement(sectionElements[0]).margins : undefined;
+  const sectionLayouts = sectionElements.map((sectPr) =>
     pageSetupToLayout(
       { section: sectionFromElement(sectPr), headers: [], footers: [] },
       { ...DEFAULT_PAGE_LAYOUT, canvasType: "page" },
@@ -188,6 +191,9 @@ export async function docxToRichDocument(
       spaceAfterPt: defaults.spaceAfterPt,
       styles: styleLooks,
       charStyles: await readCharStyleLooks(pkg, parsed.themeFonts ?? {}, usedCharacterStyles(parsed)),
+      // Word's default is half an inch.
+      headerPt: (firstMargins?.headerTwips ?? 720) / 20,
+      footerPt: (firstMargins?.footerTwips ?? 720) / 20,
     },
   };
 
