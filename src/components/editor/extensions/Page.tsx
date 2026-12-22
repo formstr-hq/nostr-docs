@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
-import { Node, mergeAttributes, type JSONContent } from "@tiptap/core";
+import { Node, mergeAttributes } from "@tiptap/core";
 import {
   NodeViewContent,
   NodeViewWrapper,
@@ -111,6 +111,8 @@ export const Page = Node.create({
         renderHTML: (attributes: { section?: unknown }) =>
           attributes.section ? { "data-section": JSON.stringify(attributes.section) } : {},
       },
+      /** The Word page break this sheet starts after, written back unchanged. */
+      breakXml: { default: null, rendered: false },
     };
   },
 
@@ -172,61 +174,3 @@ export const Page = Node.create({
     };
   },
 });
-
-export function isPageNode(node: { type?: string }): boolean {
-  return node.type === "page";
-}
-
-/** Split canonical top-level blocks into page containers at page breaks. */
-export function wrapInPages(doc: JSONContent): JSONContent {
-  const content = doc.content ?? [];
-  if (content.some((node) => isPageNode(node))) return doc;
-
-  const pages: JSONContent[] = [];
-  let current: JSONContent[] = [];
-  // A section break's settings move onto the sheet that starts the section.
-  let section: unknown = null;
-  const flush = () => {
-    pages.push({
-      type: "page",
-      ...(section ? { attrs: { section } } : {}),
-      content:
-        current.length > 0
-          ? current
-          : [{ type: "paragraph" }],
-    });
-    current = [];
-  };
-
-  for (const node of content) {
-    if (node.type === "pageBreak") {
-      flush();
-      section = node.attrs?.section ?? null;
-    } else {
-      current.push(node);
-    }
-  }
-  flush();
-
-  return { ...doc, content: pages };
-}
-
-/** Flatten page containers back into the canonical block sequence. */
-export function unwrapPages(doc: JSONContent): JSONContent {
-  const content = doc.content ?? [];
-  if (!content.some((node) => isPageNode(node))) return doc;
-
-  const next: JSONContent[] = [];
-  content.forEach((node, index) => {
-    if (!isPageNode(node)) {
-      next.push(node);
-      return;
-    }
-    if (index > 0) {
-      const section = node.attrs?.section;
-      next.push(section ? { type: "pageBreak", attrs: { section } } : { type: "pageBreak" });
-    }
-    next.push(...(node.content ?? []));
-  });
-  return { ...doc, content: next };
-}

@@ -346,6 +346,11 @@ function flatten(nodes: JSONContent[] | undefined): Target[] {
           if (last?.kind === "paragraph") last.endsSection = true;
           return;
         }
+        // A break imported from Word goes back as Word wrote it.
+        if (!section && typeof node.attrs?.xml === "string" && node.attrs.xml) {
+          out.push({ kind: "raw", xml: node.attrs.xml });
+          return;
+        }
         out.push({
           kind: "raw",
           xml: section

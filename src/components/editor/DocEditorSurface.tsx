@@ -16,10 +16,8 @@ import { CommentSidebar } from "../comments/CommentSidebar";
 import { useComments } from "../../contexts/CommentContext";
 import { applyDomHighlights } from "../../utils/domHighlighting";
 import { DocumentPage } from "./DocumentPage";
-import {
-  PageCanvasProvider,
-  wrapInPages,
-} from "./extensions/Page";
+import { PageCanvasProvider } from "./extensions/Page";
+import { wrapInPages } from "./pageSheets";
 import type { PageLayout } from "../../lib/docLayout";
 
 type Props = {

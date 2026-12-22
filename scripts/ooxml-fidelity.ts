@@ -26,7 +26,8 @@ import {
   type OoxmlTable,
 } from "../src/lib/ooxml/body";
 import { applyRichDocumentToOoxml } from "../src/lib/ooxml/writer";
-import { ooxmlToRichDocument } from "../src/lib/ooxml/rich";
+import { isPageBreakOnly, ooxmlToRichDocument } from "../src/lib/ooxml/rich";
+import { unwrapPages, wrapInPages } from "../src/components/editor/pageSheets";
 import { HORIZONTAL_LINE, horizontalLineStyle, isHorizontalLine } from "../src/lib/ooxml/rule";
 import { embedNewImages } from "../src/lib/ooxml/bodyImages";
 import { applyLayoutToSection, pageSetupToLayout, parsePageSetup, sectionFromElement } from "../src/lib/ooxml/sections";
@@ -599,6 +600,51 @@ for (const fixture of fixtures) {
       reread?.content?.[0]?.marks?.some((mark) => mark.type === "link" && mark.attrs?.href === "https://example.com/a") === true &&
       out.includes(' PAGE ') &&
       out.includes(' TOC '),
+    out,
+  );
+}
+
+{
+  console.log("\n== page breaks ==");
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const pageBreak =
+    '<w:p w:rsidR="00A1"><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:br w:type="page"/></w:r><w:r><w:lastRenderedPageBreak/></w:r></w:p>';
+  const body = [
+    "<w:p><w:r><w:t>Page one</w:t></w:r></w:p>",
+    '<w:bookmarkStart w:id="1" w:name="two"/>',
+    pageBreak,
+    "<w:p><w:r><w:t>Page two</w:t></w:r></w:p>",
+    '<w:p><w:r><w:t>Mid</w:t><w:br w:type="page"/><w:t>break</w:t></w:r></w:p>',
+    '<w:p><w:r><w:br w:type="page"/></w:r><w:r><w:drawing/></w:r></w:p>',
+  ];
+  const xml = `<w:document xmlns:w="${W}"><w:body>${body.join("")}</w:body></w:document>`;
+  const doc = ooxmlToRichDocument(parseDocumentXml(xml));
+  const types = (doc.content ?? []).map((node) => node.type);
+  check(
+    "a paragraph that only breaks the page is a real page break",
+    JSON.stringify(types) === JSON.stringify(["paragraph", "pageBreak", "paragraph", "ooxmlBlock", "ooxmlBlock"]),
+    JSON.stringify(types),
+  );
+  check(
+    "a break with text or a drawing beside it is not taken for one",
+    !isPageBreakOnly(body[4]) && !isPageBreakOnly(body[5]) && isPageBreakOnly(body[1] + pageBreak),
+  );
+  // The editor keeps the break's XML on the sheet after it.
+  const unwrapped = unwrapPages(wrapInPages(doc));
+  check(
+    "the break's own XML survives the page sheets",
+    JSON.stringify(unwrapped.content?.map((node) => node.type)) === JSON.stringify(types) &&
+      unwrapped.content?.[1]?.attrs?.xml === doc.content?.[1]?.attrs?.xml,
+    JSON.stringify(unwrapped.content?.[1]),
+  );
+  const parsed = parseDocumentXml(xml);
+  const edited = structuredClone(unwrapped.content ?? []);
+  edited[2] = { type: "paragraph", content: [{ type: "text", text: "Page two, edited" }] };
+  applyRichDocumentToOoxml(parsed, { type: "doc", content: edited });
+  const out = serializeDocumentXml(parsed);
+  check(
+    "the break is saved back exactly as Word wrote it",
+    out.includes('<w:bookmarkStart w:id="1" w:name="two"/>' + pageBreak) && out.includes("Page two, edited"),
     out,
   );
 }

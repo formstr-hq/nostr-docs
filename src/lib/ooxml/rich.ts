@@ -85,6 +85,31 @@ function tableNode(table: OoxmlTable): JSONContent {
   };
 }
 
+/** Elements a paragraph that only breaks the page may hold (with their properties). */
+const PAGE_BREAK_PARTS = new Set([
+  "p", "pPr", "rPr", "r", "br", "lastRenderedPageBreak", "proofErr",
+  "bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "permStart", "permEnd",
+]);
+
+/**
+ * Whether a preserved block is just a page break: one paragraph whose only
+ * content is page breaks (and invisible marks), not a section break.
+ */
+export function isPageBreakOnly(xml: string): boolean {
+  if (!/<w:br\b[^>]*w:type="page"/.test(xml) || /<w:sectPr\b/.test(xml)) return false;
+  if ((xml.match(/<w:p[\s>]/g) ?? []).length !== 1) return false;
+  // Property contents (fonts, spacing, …) say nothing about what is shown.
+  const shown = xml.replace(/<w:(pPr|rPr)\b[^>]*>[\s\S]*?<\/w:\1>/g, "");
+  for (const [, name] of shown.matchAll(/<\/?w:([\w.-]+)/g)) {
+    if (!PAGE_BREAK_PARTS.has(name)) return false;
+  }
+  for (const [tag] of shown.matchAll(/<w:br\b[^>]*>/g)) {
+    if (!/w:type="page"/.test(tag)) return false;
+  }
+  // No element from another namespace (drawings, math, markup compatibility).
+  return !/<(?!w:)[\w.-]+:/.test(shown);
+}
+
 function rawLabel(xml: string): string {
   if (isHorizontalLine(xml)) return HORIZONTAL_LINE;
   if (
@@ -126,6 +151,13 @@ export function ooxmlToRichDocument(
 
   while (index < parsed.blocks.length) {
     const block = parsed.blocks[index];
+
+    if (block.kind === "raw" && isPageBreakOnly(block.xml)) {
+      // A real break: the next sheet starts here. Its own XML goes back as it was.
+      content.push({ type: "pageBreak", attrs: { xml: block.xml } });
+      index += 1;
+      continue;
+    }
 
     if (block.kind === "raw") {
       content.push({
