@@ -158,14 +158,22 @@ User edits Markdown in DocEditorSurface
 
 ```
 ShareModal → onPrivateLink(canEdit, rotate, open)
-  → shareV2.enableGroupSharing(owner, d, viewKey, md, relays, members, mode)
-      → publishOwnerContent(): encrypt md with viewKey, sign with the owner, publish at 33457:<owner>:<d>
-      → saveRoster(): publish kind-34579 roster {v:2, mode, tags, members} encrypted with viewKey
+  → shareV2.enableGroupSharing(...)
+      → prepareOwnerContent() encrypts and signs the owner's version (33457 or 33458)
+      → prepareRoster() encrypts and signs the kind-34579 roster at d=<root>
+      → prepareSharedLayout() prepares the optional layout at d=<root>:layout
+      → publishEvent() sends content and roster concurrently through the durable outbox
+      → cache the signed content, then publish the optional layout
   → URL = /doc/<naddr>#<{viewKey}>
   → member management: updateRosterMembers() add/remove editors (restricted mode)
 
 Legacy edit-key shares: no roster → resolves as a single-author document; unchanged.
 ```
+
+The owner signs all events after encrypting their payloads with the shared
+`viewKey`. If preparation fails, the original document stays in the cache and
+on the relays. Once publishing starts, each event is delivered and retried
+independently.
 
 ### Delete
 

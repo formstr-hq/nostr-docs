@@ -5,10 +5,8 @@
 // UI calls; they do not decide UX. Everything is owner-signed and backward
 // compatible — legacy edit-key shares are untouched and still work.
 //
-// A v2 document keeps its root address (`33457:<owner>:<d>`). The owner:
-//   1. re-publishes their own content encrypted with the document viewKey so
-//      members can read it, and
-//   2. publishes a viewKey-encrypted roster (kind 34579) listing editors.
+// A v2 document keeps its root address. The owner publishes content and a
+// roster (kind 34579) encrypted with the document viewKey.
 // Members then author their own versions under their own pubkeys.
 
 import type { Event } from "nostr-tools";
@@ -18,23 +16,19 @@ import { KIND_FILE } from "./kinds";
 import { cacheLocalEvents } from "../dataLayer";
 import { collabRoom, encryptWithViewKey, fetchRoster, type DocMember, type DocMode, type DocRole } from "./sharedDoc";
 import {
+  prepareRoster,
+  prepareSharedLayout,
   saveRoster,
-  saveSharedLayout,
   type DocMetadata,
 } from "./docMetadata";
 import type { PageLayout } from "../lib/docLayout";
 
-/**
- * Re-publish the owner's own version of a document, encrypted with the shared
- * viewKey (instead of the owner's own key) so every member can decrypt it. Signs
- * with the owner's real signer.
- */
-export async function publishOwnerContent(
+/** Encrypt and sign the owner's version without publishing or caching it. */
+async function prepareOwnerContent(
   owner: string,
   d: string,
   viewKey: string,
   content: string,
-  relays: string[],
   createdAt?: number,
   kind: number = KIND_FILE,
 ): Promise<Event> {
@@ -47,13 +41,25 @@ export async function publishOwnerContent(
   }
 
   const encrypted = encryptWithViewKey(content, viewKey);
-  const signed = await signer.signEvent({
+  return signer.signEvent({
     kind,
     tags: [["d", d], ["a", collabRoom(viewKey)]],
     content: encrypted,
     created_at: createdAt ?? Math.floor(Date.now() / 1000),
   });
+}
 
+/** Publish just the owner's version under the shared viewKey. */
+export async function publishOwnerContent(
+  owner: string,
+  d: string,
+  viewKey: string,
+  content: string,
+  relays: string[],
+  createdAt?: number,
+  kind: number = KIND_FILE,
+): Promise<Event> {
+  const signed = await prepareOwnerContent(owner, d, viewKey, content, createdAt, kind);
   await publishEvent(signed, relays);
   cacheLocalEvents([signed]);
   return signed;
@@ -76,12 +82,21 @@ export async function enableGroupSharing(
   kind: number = KIND_FILE,
   layout?: PageLayout,
 ): Promise<Event> {
-  const event = await publishOwnerContent(owner, d, viewKey, content, relays, createdAt, kind);
-  await saveRoster(owner, d, viewKey, { v: 2, mode, tags: [], members }, relays, kind);
-  if (layout) {
-    await saveSharedLayout(owner, d, viewKey, layout, relays, kind);
-  }
-  return event;
+  // The caller adopts the viewKey only after this returns. Finish every
+  // signer prompt before replacing the owner's self-encrypted document.
+  const contentEvent = await prepareOwnerContent(owner, d, viewKey, content, createdAt, kind);
+  const rosterEvent = await prepareRoster(owner, d, viewKey, { v: 2, mode, tags: [], members }, kind);
+  const layoutEvent = layout
+    ? await prepareSharedLayout(owner, d, viewKey, layout, kind)
+    : undefined;
+
+  await Promise.all([
+    publishEvent(contentEvent, relays),
+    publishEvent(rosterEvent, relays),
+  ]);
+  cacheLocalEvents([contentEvent]);
+  if (layoutEvent) await publishEvent(layoutEvent, relays);
+  return contentEvent;
 }
 
 /**

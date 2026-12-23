@@ -167,19 +167,18 @@ export async function saveDocMetadata(
 }
 
 /**
- * Write (or update) the owner's shareable roster for a v2 group document. The
+ * Prepare the owner's signed roster for a v2 group document. The
  * content is NIP-44 encrypted with the document viewKey — not the owner's own
  * key — so every member who holds the viewKey can read it. Only the owner may
  * write it; the relay's parameterized-replaceable slot is `(34579, owner, root)`.
  */
-export async function saveRoster(
+export async function prepareRoster(
   owner: string,
   d: string,
   viewKey: string,
   roster: DocMetadata,
-  relays: string[],
   kind: number = KIND_FILE,
-): Promise<void> {
+): Promise<Event> {
   const signer = await signerManager.getSigner();
   if (!signer) throw new Error("No signer");
 
@@ -187,7 +186,12 @@ export async function saveRoster(
   if (pubkey !== owner) throw new Error("Only the document owner can write the roster");
 
   const dTag = rosterDTag(owner, d, kind);
-  const encrypted = encryptWithViewKey(JSON.stringify(roster), viewKey);
+  // DocMetadata can also carry private keys. Only share roster fields.
+  const { v, mode, tags, title, members, layout } = roster;
+  const encrypted = encryptWithViewKey(
+    JSON.stringify({ v, mode, tags, title, members, layout }),
+    viewKey,
+  );
 
   const event: EventTemplate = {
     kind: KIND_DOC_METADATA,
@@ -196,7 +200,18 @@ export async function saveRoster(
     created_at: nextCreatedAt(dTag),
   };
 
-  const signed = await signer.signEvent(event);
+  return signer.signEvent(event);
+}
+
+export async function saveRoster(
+  owner: string,
+  d: string,
+  viewKey: string,
+  roster: DocMetadata,
+  relays: string[],
+  kind: number = KIND_FILE,
+): Promise<void> {
+  const signed = await prepareRoster(owner, d, viewKey, roster, kind);
   await publishEvent(signed, relays);
 }
 
@@ -214,15 +229,14 @@ export function layoutDTag(
   return `${rosterDTag(owner, d, kind)}:layout`;
 }
 
-/** Publish the owner-authored, viewKey-encrypted layout for a shared document. */
-export async function saveSharedLayout(
+/** Prepare the owner-authored, viewKey-encrypted layout for a shared document. */
+export async function prepareSharedLayout(
   owner: string,
   d: string,
   viewKey: string,
   layout: PageLayout,
-  relays: string[],
   kind: number = KIND_FILE,
-): Promise<void> {
+): Promise<Event> {
   const signer = await signerManager.getSigner();
   if (!signer) throw new Error("No signer");
 
@@ -244,7 +258,18 @@ export async function saveSharedLayout(
     created_at: nextCreatedAt(dTag),
   };
 
-  const signed = await signer.signEvent(event);
+  return signer.signEvent(event);
+}
+
+export async function saveSharedLayout(
+  owner: string,
+  d: string,
+  viewKey: string,
+  layout: PageLayout,
+  relays: string[],
+  kind: number = KIND_FILE,
+): Promise<void> {
+  const signed = await prepareSharedLayout(owner, d, viewKey, layout, kind);
   await publishEvent(signed, relays);
 }
 
