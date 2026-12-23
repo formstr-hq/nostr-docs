@@ -88,11 +88,13 @@ Two encryption modes:
 
 1. **Owner encryption** (personal documents): The signer's own pubkey is used as both sender and recipient. The NIP-44 conversation key is derived from `(privkey, pubkey)` where both sides are the same key.
 
-2. **viewKey encryption** (shared documents): A randomly generated 32-byte key is used as the NIP-44 private key, and its pubkey as the recipient. The viewKey (hex) is embedded in the URL hash fragment (`#nkeys=...`) and **never stored** on relays or in localStorage.
+2. **viewKey encryption** (shared documents) uses a random 32-byte key as the NIP-44 private key and its pubkey as the recipient. Share links carry the hex key in the URL fragment. Relays receive only encrypted copies of the key.
 
 ### Multi-writer documents (v2)
 
-A shared document is a set of per-author replaceable events: every author publishes `<kind>:<their-pubkey>:<document-id>`, all encrypted with the same viewKey, each carrying `["a", <root address>]`. There is **no shared signing key**, so writers never overwrite each other. The document is resolved by fetching the versions (by roster author set, or by `["a", root]` in `open` mode) and rendering the newest valid one. The owner publishes a viewKey-encrypted **roster** (kind 34579) declaring the write `mode` (`restricted` = listed editors, `open` = any viewKey holder) and `members`. Only the owner's roster is authoritative; control metadata is always owner-authored.
+Each author publishes a replaceable version at `<kind>:<their-pubkey>:<document-id>` encrypted with the shared viewKey and tagged `["a", <room>]`. The owner signs a viewKey-encrypted roster (kind 34579) listing the members and write mode. Pages fetches versions by authorized author in restricted mode or by room in open mode and renders the newest valid version.
+
+The roster carries `["owner_view_key", <ciphertext>]`. The owner's signer uses NIP-44 to encrypt the hex viewKey to the owner's own public key. On a new device, Pages verifies the owner signature and root address, asks the signer to decrypt the tag, then checks that the key decrypts the roster. Once Pages decrypts a document version, it stores the key locally. Collaborators use the share link as usual.
 
 ### EditKey (legacy)
 
@@ -101,7 +103,7 @@ Older shares used an editKey: a random 32-byte key used to `finalizeEvent` (sign
 ### URL format
 
 ```
-/doc/<naddr>#<base64url-encoded JSON of {viewKey}>        (v2; legacy may also carry editKey)
+/doc/<naddr>#<nkeys>        (v2 carries viewKey, legacy may also carry editKey)
 ```
 
 The hash fragment (`#`) is never sent to the server, so keys are client-only.
@@ -139,7 +141,8 @@ App mounts
       → UserContext fetches kind-0 profile, sets user state
         → RelayProvider fetches kind-10002, switches to user relays
           → DocumentList useEffect fetches kind-33457 documents + kind-5 deletions
-          → SharedPagesProvider fetches kind-34579 metadata (viewKey entries) for the shared list
+          → SharedPagesProvider loads kind-34579 metadata and recovers missing owner keys
+            → DocMetadataProvider uses the same result for titles, tags and layouts
 ```
 
 ### Write / Save
@@ -158,14 +161,22 @@ User edits Markdown in DocEditorSurface
 
 ```
 ShareModal → onPrivateLink(canEdit, rotate, open)
-  → shareV2.enableGroupSharing(owner, d, viewKey, md, relays, members, mode)
-      → publishOwnerContent(): encrypt md with viewKey, sign with the owner, publish at 33457:<owner>:<d>
-      → saveRoster(): publish kind-34579 roster {v:2, mode, tags, members} encrypted with viewKey
+  → shareV2.enableGroupSharing(...)
+      → prepareOwnerContent() encrypts and signs the owner's version (33457 or 33458)
+      → prepareRoster() self-encrypts the viewKey and signs the encrypted roster at d=<root>
+      → prepareSharedLayout() prepares the optional layout at d=<root>:layout
+      → publishEvent() sends content and roster concurrently through the durable outbox
+      → cache the signed content, then publish the optional layout
   → URL = /doc/<naddr>#<{viewKey}>
   → member management: updateRosterMembers() add/remove editors (restricted mode)
 
 Legacy edit-key shares: no roster → resolves as a single-author document; unchanged.
 ```
+
+The owner signs all events after encrypting their payloads with the shared
+`viewKey`. If preparation fails, the original document stays in the cache and
+on the relays. Once publishing starts, each event is delivered and retried
+independently.
 
 ### Delete
 

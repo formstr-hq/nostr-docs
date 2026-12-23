@@ -16,7 +16,7 @@ import {
 } from "nostr-tools";
 import { hexToBytes } from "nostr-tools/utils";
 import { saveLocalDocState, loadAllLocalEvents, type LocalStoredEvent } from "../lib/localStore";
-import { fetchAllDocMetadata, saveDocMetadata } from "../nostr/docMetadata";
+import { fetchAllDocMetadata, saveDocMetadata, type DocMetadata } from "../nostr/docMetadata";
 import { subscribe, resolveEventsByAddress, cacheLocalEvents, type Subscription } from "../dataLayer";
 import { getEventAddress } from "../utils/helpers";
 import { authorSet, collabRoom, fetchRoster, parseRootAddress } from "../nostr/sharedDoc";
@@ -32,6 +32,7 @@ type DocumentHistory = {
 
 interface SharedPagesContextValue {
   loading: boolean;
+  metadata: Map<string, DocMetadata>;
   getSharedDocs: () => string[][];
   addSharedDoc: (tag: string[]) => Promise<void>;
   refresh: () => Promise<void>;
@@ -63,6 +64,7 @@ export const SharedPagesProvider: React.FC<{ children: React.ReactNode }> = ({
   const { user } = useUser();
   const { addDocument } = useDocumentContext();
   const [sharedDocs, setSharedDocs] = useState<string[][]>([]);
+  const [metadata, setMetadata] = useState<Map<string, DocMetadata>>(new Map());
   const [loading, setLoading] = useState(true);
   const [sharedDocuments, setSharedDocuments] = useState<
     Map<string, DocumentHistory>
@@ -230,7 +232,14 @@ export const SharedPagesProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!signer) return;
 
       const pubkey = await signer.getPublicKey();
-      const allMetadata = await fetchAllDocMetadata(relays, pubkey);
+      // Share one metadata read with DocMetadataProvider so a remote signer
+      // only needs to unwrap each missing owner key once during startup.
+      const viewKeys = new Map<string, string>();
+      for (const entry of await loadAllLocalEvents().catch(() => [])) {
+        if (entry.viewKey) viewKeys.set(entry.address, entry.viewKey);
+      }
+      const allMetadata = await fetchAllDocMetadata(relays, pubkey, viewKeys);
+      setMetadata(allMetadata);
 
       // Entries that have a viewKey are shared/received documents
       const shared: string[][] = [];
@@ -333,6 +342,7 @@ export const SharedPagesProvider: React.FC<{ children: React.ReactNode }> = ({
     if (user) {
       refresh();
     } else {
+      setMetadata(new Map());
       setSharedDocs([]);
       setSharedDocuments(new Map());
       setLoading(false);
@@ -417,6 +427,7 @@ export const SharedPagesProvider: React.FC<{ children: React.ReactNode }> = ({
     <SharedPagesContext.Provider
       value={{
         sharedDocuments,
+        metadata,
         loading,
         getSharedDocs,
         addSharedDoc,
