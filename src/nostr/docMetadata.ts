@@ -1,16 +1,20 @@
-import type { Event, EventTemplate } from "nostr-tools";
+import { verifyEvent, type Event, type EventTemplate } from "nostr-tools";
 import { publishEvent } from "./publish";
 import { signerManager } from "../signer";
-import { KIND_DOC_METADATA, KIND_FILE } from "./kinds";
+import { isDocumentKind, KIND_DOC_METADATA, KIND_FILE } from "./kinds";
 import { fetchMany, fetchOne } from "../dataLayer";
 import {
+  decodeRosterEvent,
   decryptWithViewKey,
   encryptWithViewKey,
+  parseRootAddress,
   rosterDTag,
   type DocMember,
   type DocMode,
 } from "./sharedDoc";
 import { layoutEquals, normalizePageLayout, type PageLayout } from "../lib/docLayout";
+
+const OWNER_VIEW_KEY = "owner_view_key";
 
 export interface DocMetadata {
   tags: string[];
@@ -74,10 +78,10 @@ export async function fetchAllDocMetadata(
   let signer;
   try {
     signer = await signerManager.getSigner();
+    if (!signer?.nip44Decrypt || (await signer.getPublicKey()) !== pubkey) return result;
   } catch {
     return result;
   }
-  if (!signer || !signer.nip44Decrypt) return result;
 
   const seen = new Set<string>();
   for (const event of events) {
@@ -89,6 +93,29 @@ export async function fetchAllDocMetadata(
     metaHighWater.set(dTag, Math.max(metaHighWater.get(dTag) ?? 0, event.created_at));
 
     try {
+      const wrapped = event.tags.find(([name]) => name === OWNER_VIEW_KEY)?.[1];
+      if (wrapped) {
+        const root = parseRootAddress(dTag);
+        if (
+          !root || !isDocumentKind(root.kind) || root.owner !== pubkey ||
+          event.kind !== KIND_DOC_METADATA || event.pubkey !== pubkey || !verifyEvent(event)
+        ) continue;
+
+        // Prefer a working local key. On a new device (or after rotation),
+        // accept the owner's recovered key only if it decrypts this roster.
+        let viewKey = viewKeys?.get(dTag);
+        let roster = viewKey ? decodeRosterEvent(event, viewKey) : null;
+        if (!roster) {
+          viewKey = await signer.nip44Decrypt(pubkey, wrapped);
+          if (!/^[0-9a-f]{64}$/i.test(viewKey)) continue;
+          roster = decodeRosterEvent(event, viewKey);
+        }
+        // SharedPagesProvider uses this in-memory key to load the owner's
+        // versions and persist the key locally. It never goes in roster JSON.
+        if (roster && viewKey) result.set(dTag, { ...roster, viewKey });
+        continue;
+      }
+
       let decrypted: string;
       try {
         // Self-encrypted: the per-user metadata we have always written.
@@ -184,6 +211,15 @@ export async function prepareRoster(
 
   const pubkey = await signer.getPublicKey();
   if (pubkey !== owner) throw new Error("Only the document owner can write the roster");
+  if (!signer.nip44Encrypt) throw new Error("Sharing requires NIP-44 encryption");
+
+  const wrapped = await signer.nip44Encrypt(owner, viewKey);
+  // Some external signers return an error string instead of rejecting.
+  // A NIP-44 envelope must be longer than the key and base64 encoded.
+  if (!wrapped || wrapped.length <= viewKey.length || wrapped.includes(viewKey) ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(wrapped)) {
+    throw new Error("Failed to encrypt the owner's view key");
+  }
 
   const dTag = rosterDTag(owner, d, kind);
   // DocMetadata can also carry private keys. Only share roster fields.
@@ -195,7 +231,7 @@ export async function prepareRoster(
 
   const event: EventTemplate = {
     kind: KIND_DOC_METADATA,
-    tags: [["d", dTag]],
+    tags: [["d", dTag], [OWNER_VIEW_KEY, wrapped]],
     content: encrypted,
     created_at: nextCreatedAt(dTag),
   };
