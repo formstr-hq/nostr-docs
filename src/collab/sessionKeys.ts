@@ -187,6 +187,25 @@ export async function getOrCreateSession(
   return session;
 }
 
+/**
+ * An anonymous, throwaway session for a view-only participant. It only signs
+ * sync requests, so it needs no attestation (and no signer prompt), and it is
+ * not cached so a later edit session for the same page starts fresh.
+ */
+export function createReadOnlySession(docAddress: string, viewKey: string): Session {
+  const sessionSecretKey = generateSecretKey();
+  return {
+    docAddress,
+    room: collabRoom(viewKey),
+    sessionSecretKey,
+    sessionPubkey: getPublicKey(sessionSecretKey),
+    realPubkey: null,
+    expiresAt: Math.floor(Date.now() / 1000) + SESSION_TTL_SEC,
+    attestation: null,
+    editAttestation: null,
+  };
+}
+
 // Resolved session -> real pubkey, fed by embedded attestations seen on the wire.
 const resolvedSessions = new Map<string, { realPubkey: string; expiresAt: number }>();
 

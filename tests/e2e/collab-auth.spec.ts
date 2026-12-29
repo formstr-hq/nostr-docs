@@ -150,7 +150,7 @@ async function ownerShares(page: Page, mode: "view" | "open"): Promise<string> {
   const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
   if (mode === "open") {
     await dialog.getByRole("switch", { name: "Can edit" }).click();
-    await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+    await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).check();
   }
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
@@ -251,6 +251,7 @@ test("a roster editor's live edits still reach the owner", async ({ page, browse
   await page.getByRole("button", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
   await dialog.getByRole("switch", { name: "Can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).uncheck();
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
   await dialog.getByLabel("npub1… or hex pubkey").fill(nip19.npubEncode(editorPubkey));
@@ -308,4 +309,34 @@ test("two editKey holders on a legacy link still edit live together", async ({ b
   await expect(editorSurface(b)).toContainText(line, { timeout: 20_000 });
   await a.context().close();
   await b.context().close();
+});
+
+test("a view-only link holder follows the owner's live edits and presence", async ({
+  page,
+  browser,
+}) => {
+  const link = await ownerShares(page, "view");
+  await becomeVisualEditor(page);
+
+  const viewerContext = await browser.newContext();
+  const viewer = await viewerContext.newPage();
+  await loginAsGuest(viewer);
+  await viewer.goto(link);
+  await unlockAfterReload(viewer);
+  await expect(viewer.getByText("Shared page · view only")).toBeVisible({ timeout: 20_000 });
+  await expect(viewer.getByText("owner text", { exact: true })).toBeVisible({ timeout: 20_000 });
+
+  // Unsaved, live-only edit: the viewer sees it without a save or reload.
+  await appendLine(page, "LIVE-OWNER-EDIT");
+  await expect(viewer.getByText("LIVE-OWNER-EDIT")).toBeVisible({ timeout: 20_000 });
+  // Bound to the owner's live state, not merged with a local seed.
+  await expect(viewer.getByText("owner text", { exact: true })).toHaveCount(1);
+  // The owner shows up as a collaborator for the viewer.
+  await expect(viewer.getByRole("img").filter({ hasText: /./ })).toHaveCount(1, {
+    timeout: 20_000,
+  });
+  // The viewer does not show up for the owner.
+  await expect(page.getByRole("img").filter({ hasText: /./ })).toHaveCount(0);
+
+  await viewerContext.close();
 });

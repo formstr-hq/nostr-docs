@@ -165,7 +165,7 @@ test("the AI edits a shared Pages doc live, over the MCP", async ({ page }) => {
   await page.getByRole("button", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
   await dialog.getByRole("switch", { name: "Can edit" }).click();
-  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).check();
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
   const shareUrl = page.url();
