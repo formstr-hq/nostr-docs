@@ -213,7 +213,7 @@ test("a collaborator's header edit syncs live, like the body", async ({
   await page.getByRole("button", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
   await dialog.getByRole("switch", { name: "Can edit" }).click();
-  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).check();
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
   await closeShareDialog(page);
@@ -722,7 +722,7 @@ test("two people typing in the same header merge, and a removed variant stays re
   await page.getByRole("button", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog").filter({ hasText: "Share Page" });
   await dialog.getByRole("switch", { name: "Can edit" }).click();
-  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).click();
+  await dialog.getByRole("switch", { name: "Anyone with the link can edit" }).check();
   await dialog.getByRole("button", { name: "Generate Link" }).click();
   await expect(page).toHaveURL(/#nkeys1/, { timeout: 20_000 });
   await closeShareDialog(page);

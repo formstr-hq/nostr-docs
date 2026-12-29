@@ -1,5 +1,14 @@
 apply plugin: 'com.android.application'
 
+// Only sign release builds when a keystore and credentials are supplied.
+// CI builds unsigned release artifacts by leaving these unset.
+def releaseKeystore = file("app-release.jks")
+def releaseSigningConfigured =
+    releaseKeystore.exists() &&
+    System.getenv("ANDROID_KEYSTORE_PASSWORD") &&
+    System.getenv("ANDROID_KEY_ALIAS") &&
+    System.getenv("ANDROID_KEY_PASSWORD")
+
 android {
     namespace "com.formstr.pages"
     compileSdk rootProject.ext.compileSdkVersion
@@ -7,8 +16,12 @@ android {
         applicationId "com.formstr.pages"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 18
-        versionName "1.1.0"
+        versionCode project.hasProperty('appVersionCode')
+            ? project.property('appVersionCode').toString().toInteger()
+            : 18
+        versionName project.hasProperty('appVersionName')
+            ? project.property('appVersionName').toString()
+            : "1.1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -17,17 +30,21 @@ android {
             cruncherEnabled false
         }
     }
-    signingConfigs {
-        release {
-            storeFile file("app-release.jks")
-            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-            keyAlias System.getenv("ANDROID_KEY_ALIAS")
-            keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+    if (releaseSigningConfigured) {
+        signingConfigs {
+            release {
+                storeFile releaseKeystore
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
         }
     }
     buildTypes {
         release {
-            signingConfig signingConfigs.release
+            if (releaseSigningConfigured) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
