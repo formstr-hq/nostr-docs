@@ -62,6 +62,8 @@ test("publish a page as a NIP-23 long-form article", async ({ page }) => {
   // published-articles subscription picks it up live).
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Published" }).click();
+  // Until the list is there, the title found is the open page's own.
+  await expect(page.getByRole("heading", { name: "Published", exact: true })).toBeVisible();
   const publishedTitle = page.getByText(unique, { exact: true }).first();
   await expect(publishedTitle).toBeVisible({ timeout: 20_000 });
 
