@@ -17,6 +17,7 @@ import {
   runFormatOf,
   runHalfPoints,
   verticalAlignXml,
+  wordColor,
   type VerticalAlign,
 } from "./runFormat";
 import type { ThemeFonts } from "./theme";
@@ -62,9 +63,7 @@ const HEADING_STYLE = /^(heading\s*[1-9]|title|subtitle)$/i;
 function colorFromNode(node: JSONContent): string | undefined {
   const color = node.marks?.find((mark) => mark.type === "textStyle")?.attrs
     ?.color;
-  if (typeof color !== "string") return undefined;
-  const match = color.match(/^#?([0-9a-f]{6})$/i);
-  return match ? match[1].toUpperCase() : undefined;
+  return typeof color === "string" ? wordColor(color) : undefined;
 }
 
 function textStyleAttr(node: JSONContent, key: string): string | undefined {
@@ -93,8 +92,8 @@ function fontFamilyFromNode(node: JSONContent): string | undefined {
 
 /** Highlight or shading on the text, as "#RRGGBB". */
 function backgroundFromNode(node: JSONContent): string | undefined {
-  const match = textStyleAttr(node, "backgroundColor")?.match(/^#?([0-9a-f]{6})$/i);
-  return match ? `#${match[1].toUpperCase()}` : undefined;
+  const color = wordColor(textStyleAttr(node, "backgroundColor"));
+  return color ? `#${color}` : undefined;
 }
 
 function verticalAlignFromNode(node: JSONContent): VerticalAlign | undefined {

@@ -10,6 +10,7 @@ import { ooxmlToRichDocument } from "./ooxml/rich";
 import { readNoteTexts } from "./ooxml/notes";
 import { isHorizontalLine } from "./ooxml/rule";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
+import { giveCopiedNotesTheirOwn } from "./ooxml/noteCopies";
 import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
 import { readThemeFonts } from "./ooxml/theme";
 import { tableLook, tableStylesFromXml } from "./ooxml/tables";
@@ -330,7 +331,7 @@ export async function richDocumentToDocxBlob(
   const pkg = await DocxPackage.load(base64ToBytes(packageBase64));
   const parsed = parseDocumentXml(await pkg.text("word/document.xml"), await bodyLinks(pkg));
   await readPackageStyles(parsed, pkg);
-  applyRichDocumentToOoxml(parsed, await embedNewImages(pkg, doc, loadBandImage));
+  applyRichDocumentToOoxml(parsed, await embedNewImages(pkg, await giveCopiedNotesTheirOwn(pkg, doc), loadBandImage));
   // Each section's page setup goes into the sectPr that ends it.
   const starts = sectionStartsOf(doc);
   await writeSectionsToPackage(pkg, parsed, {

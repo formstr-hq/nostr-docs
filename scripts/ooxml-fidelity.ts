@@ -34,6 +34,10 @@ import {
 import { applyRichDocumentToOoxml } from "../src/lib/ooxml/writer";
 import { isPageBreakOnly, ooxmlToRichDocument } from "../src/lib/ooxml/rich";
 import { FLOW_RULES } from "../src/lib/pageFlow";
+import { giveCopiedNotesTheirOwn } from "../src/lib/ooxml/noteCopies";
+import { readNoteTexts } from "../src/lib/ooxml/notes";
+import { wordColor } from "../src/lib/ooxml/runFormat";
+import { pageSetupLayout, withChangedStyles, type PageLayout } from "../src/lib/docLayout";
 import { unwrapPages, wrapInPages } from "../src/components/editor/pageSheets";
 import { HORIZONTAL_LINE, horizontalLineStyle, isHorizontalLine } from "../src/lib/ooxml/rule";
 import { embedNewImages } from "../src/lib/ooxml/bodyImages";
@@ -1486,6 +1490,87 @@ for (const fixture of fixtures) {
     check("an older import keeps Word's rules on an edited paragraph", pPr("Not kept, edited") === '<w:pStyle w:val="Heading2"/>', pPr("Not kept, edited"));
     check("an older import still writes a setting someone set", pPr("Plain") === "<w:pageBreakBefore/>", pPr("Plain"));
   }
+}
+
+{
+  console.log("\n== copied footnotes ==");
+  const reference = (id: string, note: string | null, kind = "footnote") => ({
+    type: "ooxmlInline",
+    attrs: { kind, noteId: id, mark: "1", note, xml: `<w:r><w:${kind}Reference w:id="${id}"/></w:r>` },
+  });
+  const ids = (doc: JSONContent) => (doc.content?.[0].content ?? []).map((node) => String(node.attrs?.noteId));
+  const save = async (doc: JSONContent, change?: (pkg: DocxPackage) => void) => {
+    const pkg = await DocxPackage.load(readFileSync(join(fixtureDir, "report.docx")));
+    pkg.setText(
+      "word/footnotes.xml",
+      '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:id="1"><w:p><w:r><w:rPr><w:i/></w:rPr><w:t>First note</w:t></w:r></w:p></w:footnote></w:footnotes>',
+    );
+    change?.(pkg);
+    const written = await giveCopiedNotesTheirOwn(pkg, doc);
+    return { pkg, written, texts: await readNoteTexts(pkg) };
+  };
+  const line = (...content: JSONContent[]): JSONContent => ({ type: "doc", content: [{ type: "paragraph", content }] });
+
+  const alone = line(reference("1", "First note"));
+  check("a document's own reference is left alone", (await save(alone)).written === alone);
+  const old = line(reference("1", null));
+  check("a reference saved before notes were shown is left alone", (await save(old)).written === old);
+
+  const twice = await save(line(reference("1", "First note"), reference("1", "First note")));
+  const notesXml = await twice.pkg.text("word/footnotes.xml");
+  check(
+    "a copied footnote gets a note of its own, formatted as the first",
+    ids(twice.written).join() === "1,2" && twice.texts.get("footnote:2") === "First note" && (notesXml.match(/<w:i\/>/g) ?? []).length === 2,
+    notesXml,
+  );
+
+  const foreign = await save(line(reference("1", "First note"), reference("1", "From <another> & file\nTwo lines")));
+  check(
+    "one pasted from another document brings its text",
+    ids(foreign.written).join() === "1,2" && foreign.texts.get("footnote:2")?.replace(/^\s/, "") === "From <another> & file\nTwo lines",
+    JSON.stringify([...foreign.texts]),
+  );
+
+  const fresh = await save(line(reference("3", "Source", "endnote")), (pkg) => {
+    pkg.remove("word/endnotes.xml");
+  });
+  const types = await fresh.pkg.text("[Content_Types].xml");
+  check(
+    "a document without endnotes gets the part they are in",
+    fresh.texts.get("endnote:1")?.trim() === "Source" && types.includes("/word/endnotes.xml") &&
+      (await fresh.pkg.text("word/_rels/document.xml.rels")).includes('Target="endnotes.xml"'),
+    types,
+  );
+}
+
+{
+  console.log("\n== colours as pasted ==");
+  check("rgb() is read", wordColor("rgb(255, 255, 0)") === "FFFF00" && wordColor("rgb(1 2 3 / 100%)") === "010203");
+  check("short and long hex are read", wordColor("#fc0") === "FFCC00" && wordColor("ffcc00") === "FFCC00");
+  check("see-through and unknown colours are not", !wordColor("rgba(255, 0, 0, 0.4)") && !wordColor("var(--x)") && !wordColor(null));
+}
+
+{
+  console.log("\n== Page setup on a page from Word ==");
+  const { layout } = await docxToRichDocument(new Uint8Array(readFileSync(join(fixtureDir, "report.docx"))).buffer as ArrayBuffer);
+  const shown = pageSetupLayout(layout);
+  const looks = layout.word!.styles!;
+  check("it shows the headings' own size", shown.styles?.h1?.fontSizePt === looks.Heading1.fontSizePt);
+  const same = withChangedStyles(shown, shown).word!.styles!;
+  check("nothing changed, nothing written", JSON.stringify(same) === JSON.stringify(looks), JSON.stringify(same));
+  const next: PageLayout = {
+    ...shown,
+    fontFamily: "Georgia",
+    lineHeight: 2,
+    styles: { ...shown.styles, h1: { ...shown.styles?.h1, fontSizePt: 40, align: "center" } },
+  };
+  const after = withChangedStyles(shown, next).word!.styles!;
+  check(
+    "a heading takes the size, alignment, font and line height picked",
+    after.Heading1.fontSizePt === 40 && after.Heading1.align === "center" && !after.Heading1.fontFamily && after.Heading1.lineHeight === 2,
+    JSON.stringify(after.Heading1),
+  );
+  check("another heading keeps its own size", after.Heading2.fontSizePt === looks.Heading2.fontSizePt && after.Heading2.lineHeight === 2);
 }
 
 console.log(failures === 0 ? "\nAll save-back checks passed." : `\n${failures} save-back check(s) FAILED.`);

@@ -1,10 +1,12 @@
 import { Node, mergeAttributes } from "@tiptap/core";
+import { breakXml, noteReferenceXml } from "../../../lib/ooxml/noteReference";
 
 /**
  * An inline piece of a Word paragraph the editor keeps as Word wrote it: a
  * footnote or endnote reference (Word's superscript number, the note's text
  * on hover) or a page or column break inside a line of text (a marked line).
- * Its raw XML goes back into the file unchanged.
+ * Its raw XML goes back into the file unchanged. HTML (the clipboard) carries
+ * what it is, never the XML itself, which is made anew when it is pasted.
  */
 export const OoxmlInline = Node.create({
   name: "ooxmlInline",
@@ -26,11 +28,41 @@ export const OoxmlInline = Node.create({
   },
 
   parseHTML() {
-    return [{ tag: "sup[data-ooxml-inline]" }];
+    return [
+      {
+        tag: "sup[data-ooxml-inline]",
+        getAttrs: (element) => {
+          const kind = element.getAttribute("data-note");
+          const noteId = element.getAttribute("data-note-id");
+          // Without its note there is nothing to refer to.
+          if ((kind !== "footnote" && kind !== "endnote") || !/^\d+$/.test(noteId ?? "")) return false;
+          const mark = element.getAttribute("data-mark") ?? "";
+          return {
+            kind,
+            noteId,
+            mark,
+            note: element.getAttribute("data-note-text"),
+            xml: noteReferenceXml(kind, noteId!, !mark),
+          };
+        },
+      },
+      {
+        tag: "span[data-ooxml-inline][data-break]",
+        getAttrs: (element) => {
+          const kind = element.getAttribute("data-break") === "column" ? "column" : "page";
+          return { kind: `${kind}Break`, xml: breakXml(kind) };
+        },
+      },
+    ];
   },
 
   renderHTML({ node, HTMLAttributes }) {
-    const { kind, mark, note } = node.attrs as { kind: string; mark: string; note: string | null };
+    const { kind, mark, note, noteId } = node.attrs as {
+      kind: string;
+      mark: string;
+      note: string | null;
+      noteId: string | null;
+    };
     if (kind === "pageBreak" || kind === "columnBreak") {
       // Word breaks the page (or column) here; the text after it goes on.
       return [
@@ -50,6 +82,14 @@ export const OoxmlInline = Node.create({
         "data-ooxml-inline": "true",
         class: "ooxml-note-ref",
         title: note ? `${what} ${mark}: ${note}` : what,
+        ...(noteId != null && (kind === "footnote" || kind === "endnote")
+          ? {
+              "data-note": kind,
+              "data-note-id": String(noteId),
+              ...(mark ? { "data-mark": mark } : {}),
+              ...(note != null ? { "data-note-text": note } : {}),
+            }
+          : {}),
       }),
       mark || "*",
     ];

@@ -25,6 +25,23 @@ export const HIGHLIGHT_HEX: Record<string, string> = {
   white: "FFFFFF",
 };
 
+/**
+ * A colour as Word writes it ("RRGGBB"), from what the editor holds: "#RRGGBB",
+ * "#RGB", or the "rgb(…)" a browser turns it into when text is pasted.
+ * undefined for anything else, see-through colours included.
+ */
+export function wordColor(value: string | null | undefined): string | undefined {
+  const text = value?.trim() ?? "";
+  const hex = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i.exec(text)?.[1];
+  if (hex) return (hex.length === 3 ? hex.replace(/./g, "$&$&") : hex).toUpperCase();
+  const rgb = /^rgba?\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})(?:[\s,/]+([\d.]+)(%?))?\s*\)$/i.exec(text);
+  if (!rgb || (rgb[4] !== undefined && Number(rgb[4]) < (rgb[5] ? 100 : 1))) return undefined;
+  return [rgb[1], rgb[2], rgb[3]]
+    .map((part) => Math.min(255, Number(part)).toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
+}
+
 export type VerticalAlign = "super" | "sub";
 
 export interface RunFormat {
