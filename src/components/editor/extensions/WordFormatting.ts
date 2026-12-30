@@ -216,10 +216,13 @@ export const DocumentFontSize = FontSize.extend({
         attributes: {
           fontSize: {
             default: null,
-            parseHTML: (element: HTMLElement) =>
-              /^(super|sub)$/.test(element.style.verticalAlign)
-                ? element.getAttribute("data-font-size")
-                : element.style.fontSize || null,
+            parseHTML: (element: HTMLElement) => {
+              const size = element.style.fontSize || null;
+              if (!/^(super|sub)$/.test(element.style.verticalAlign)) return size;
+              // Drawn here, the size is beside the smaller one. Text from
+              // another app has its own size, or one relative to the line's.
+              return element.getAttribute("data-font-size") ?? (/^[\d.]+(pt|px)$/.test(size ?? "") ? size : null);
+            },
             renderHTML: (attributes: { fontSize?: string | null }) =>
               attributes.fontSize ? { style: `font-size: ${attributes.fontSize}` } : {},
           },

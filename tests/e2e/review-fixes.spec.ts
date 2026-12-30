@@ -162,6 +162,7 @@ test("a pasted footnote is still a footnote, and superscript keeps its own size"
           '<sup data-ooxml-inline="true" data-note="footnote" data-note-id="1&quot;/><w:evil">x</sup>',
       ).filter((node) => node.type === "ooxmlInline"),
       sized: inline('<span style="vertical-align: super; font-size: 9.38pt" data-font-size="14pt">2</span>')[0].marks?.[0].attrs,
+      foreign: inline('<span style="vertical-align: super; font-size: 28pt">2</span>')[0].marks?.[0].attrs,
       plain: inline('<span style="vertical-align: super; font-size: 0.67em">2</span>')[0].marks?.[0].attrs,
     };
   });
@@ -169,6 +170,7 @@ test("a pasted footnote is still a footnote, and superscript keeps its own size"
   expect(read.notes[0].attrs).toMatchObject({ kind: "footnote", noteId: "1", mark: "1", note: "First note" });
   expect(read.notes[0].attrs?.xml).toContain('<w:footnoteReference w:id="1"/>');
   expect(read.sized).toMatchObject({ verticalAlign: "super", fontSize: "14pt" });
+  expect(read.foreign).toMatchObject({ verticalAlign: "super", fontSize: "28pt" });
   expect(read.plain?.verticalAlign).toBe("super");
   expect(read.plain?.fontSize ?? null).toBeNull();
 });
