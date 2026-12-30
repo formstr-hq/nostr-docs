@@ -41,7 +41,8 @@ How the page reaches the files:
 - `src/lib/storage/relayStorage.ts`: the relay worker can't call the app, so it asks the page over a
   `BroadcastChannel` and the page calls SQLite.
 - `src/lib/storage/moveWebViewData.ts`: earlier desktop builds kept everything in the web view; the first start
-  copies it into the files, checks it is there, then clears the old copy.
+  copies it into the files, checks it is there, then clears the old copy. The very first builds kept the secret
+  key unencrypted in `secure-store.json`; `store.rs` moves it to `secrets.bin` and deletes that file.
 
 ## Files and links
 
@@ -68,7 +69,8 @@ How the page reaches the files:
   or "For all my files" in any file's sync menu) turns it on or off for every file on the list and every file opened
   later; a file can still be changed on its own afterwards. A file that isn't open uploads the next time it opens.
 - **Pages** (in your account) also keep a real Word copy in `Documents/Formstr Pages`, written after each save and
-  when opened. Renaming the page renames the file; deleting the page deletes it. Double-clicking a copy opens its
+  when opened. Renaming the page renames the file; deleting the page deletes it,
+  unless it was changed outside the app: then it stays in the folder and the app says so. Double-clicking a copy opens its
   page. A copy edited in Word is never overwritten: the page offers to load those changes or ignore them.
 - **Export**: a native Save dialog. PDF goes through the system's print dialog.
 - The page can only read or write paths the user picked in a dialog, dropped, or opened with the app, and Word
@@ -109,7 +111,8 @@ For arm64 on an x64 machine, enable emulation once: `docker run --privileged --r
 
 macOS can't be built in a container (Apple's SDK only runs on macOS), and the Windows `.msi` needs WiX, which only
 runs on Windows. `.github/workflows/desktop.yml` builds those on macOS and Windows runners, and the Docker targets
-on Linux runners (arm64 on a native arm64 runner).
+on Linux runners (arm64 on a native arm64 runner). It runs on `main`, and by hand for any branch
+(Actions > Desktop app > Run workflow), not on pull requests.
 
 ## Not done yet
 
