@@ -1,12 +1,12 @@
 // src/utils/exportDocument.ts
 
 import { decryptFile } from "./fileEncryption";
+import { docxAlignment, htmlToDocxBlocks, OrderedLists } from "./htmlToDocx";
 import {
   AlignmentType,
   Document,
   Footer,
   Header,
-  PageBreak,
   PageOrientation,
   Packer,
   Paragraph,
@@ -41,7 +41,7 @@ import {
   type SectionBands,
 } from "../lib/headerFooterDoc";
 import { pageSections, sectionLayout, type SectionSetup } from "../lib/sections";
-import { FLOW_HTML, FLOW_RULES, flowFromHtml, paragraphFlow } from "../lib/pageFlow";
+import { FLOW_HTML } from "../lib/pageFlow";
 
 /** Optional extras for document exports. */
 export interface ExportOptions {
@@ -55,7 +55,6 @@ export interface ExportOptions {
 import { isDesktopApp, saveFile } from "../lib/platform";
 import {
   DEFAULT_PAGE_LAYOUT,
-  SYSTEM_FONT_FAMILY,
   cssFontFamily,
   getPageDimensions,
   normalizePageLayout,
@@ -447,570 +446,6 @@ function waitForImagesInWindow(win: Window, timeoutMs = 8000): Promise<void> {
       img.addEventListener("error", onDone, { once: true });
     });
   });
-}
-
-/**
- * Parse CSS style string and extract relevant properties.
- * Returns an object with normalized properties for DOCX conversion.
- */
-function parseElementStyle(el: Element): {
-  fontSize?: number;
-  fontFamily?: string;
-  color?: string;
-  bold?: boolean;
-  italic?: boolean;
-  marginTop?: number;
-  marginBottom?: number;
-  alignment?: "left" | "center" | "right" | "justify";
-  lineHeight?: number;
-} {
-  const computed = window.getComputedStyle(el);
-  const result: ReturnType<typeof parseElementStyle> = {};
-
-  // Font size (convert px to pt: 1pt ≈ 1.33px in print, but DOCX uses half-points)
-  const fontSize = computed.fontSize;
-  if (fontSize && fontSize.endsWith("px")) {
-    const px = parseFloat(fontSize);
-    result.fontSize = Math.round(px * 2); // Convert to half-points for DOCX
-  }
-
-  // Font family
-  const fontFamily = computed.fontFamily;
-  if (fontFamily && !fontFamily.includes("serif")) {
-    result.fontFamily = fontFamily.split(",")[0].trim().replace(/"/g, "");
-  }
-
-  // Color (hex format)
-  const color = computed.color;
-  if (color && color !== "rgb(0, 0, 0)") {
-    const rgb = color.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-    if (rgb) {
-      const r = parseInt(rgb[1]).toString(16).padStart(2, "0");
-      const g = parseInt(rgb[2]).toString(16).padStart(2, "0");
-      const b = parseInt(rgb[3]).toString(16).padStart(2, "0");
-      result.color = `${r}${g}${b}`;
-    }
-  }
-
-  // Font weight (bold)
-  const fontWeight = computed.fontWeight;
-  if (fontWeight && (parseInt(fontWeight) >= 700 || fontWeight === "bold")) {
-    result.bold = true;
-  }
-
-  // Font style (italic)
-  if (computed.fontStyle === "italic") {
-    result.italic = true;
-  }
-
-  // Margins
-  const marginTop = computed.marginTop;
-  if (marginTop && marginTop.endsWith("px")) {
-    result.marginTop = Math.round(parseFloat(marginTop) * 12.7); // px to twips
-  }
-  const marginBottom = computed.marginBottom;
-  if (marginBottom && marginBottom.endsWith("px")) {
-    result.marginBottom = Math.round(parseFloat(marginBottom) * 12.7);
-  }
-
-  // Inline styles are authoritative for editor-generated HTML. Detached
-  // DOMParser elements often have no useful computed style, and alignment /
-  // font size are written as inline styles by TipTap.
-  const inlineStyle = el.getAttribute("style") ?? "";
-  if (inlineStyle) {
-    const align = inlineStyle.match(
-      /text-align:\s*(left|center|right|justify)/i,
-    )?.[1];
-    if (align) result.alignment = align.toLowerCase() as NonNullable<typeof result.alignment>;
-
-    const lineHeight = inlineStyle.match(/line-height:\s*([\d.]+)/i)?.[1];
-    if (lineHeight) result.lineHeight = parseFloat(lineHeight);
-
-    const fontSizePt = inlineStyle.match(/font-size:\s*([\d.]+)pt/i)?.[1];
-    if (fontSizePt) result.fontSize = Math.round(parseFloat(fontSizePt) * 2);
-
-    const fontSizePx = inlineStyle.match(/font-size:\s*([\d.]+)px/i)?.[1];
-    if (!fontSizePt && fontSizePx) {
-      result.fontSize = Math.round(parseFloat(fontSizePx) * 1.5);
-    }
-
-    const inlineFamily = inlineStyle.match(/font-family:\s*([^;]+)/i)?.[1];
-    if (inlineFamily) {
-      result.fontFamily = inlineFamily
-        .split(",")[0]
-        .trim()
-        .replace(/["']/g, "");
-    }
-
-    const inlineColor = inlineStyle.match(
-      /(?:^|;)\s*color:\s*#([0-9a-f]{3,6})/i,
-    )?.[1];
-    if (inlineColor) result.color = inlineColor;
-
-    if (/font-weight:\s*(bold|[6-9]00)/i.test(inlineStyle)) {
-      result.bold = true;
-    }
-    if (/font-style:\s*italic/i.test(inlineStyle)) {
-      result.italic = true;
-    }
-  }
-
-  return result;
-}
-
-const DOCX_ALIGNMENTS = {
-  left: AlignmentType.LEFT,
-  center: AlignmentType.CENTER,
-  right: AlignmentType.RIGHT,
-  justify: AlignmentType.JUSTIFIED,
-} as const;
-
-function docxAlignment(value: "left" | "center" | "right" | "justify" | undefined) {
-  return value ? DOCX_ALIGNMENTS[value] : undefined;
-}
-
-/**
- * A block's page-break settings (lib/pageFlow) as Word paragraph properties,
- * each written only where it isn't Word's default (off; widow control on).
- */
-function docxFlow(el: Element, heading: boolean) {
-  const flow = paragraphFlow(
-    Object.fromEntries(FLOW_RULES.map((rule) => [rule, flowFromHtml(el.getAttribute(FLOW_HTML[rule]))])),
-    heading,
-  );
-  return {
-    ...(flow.keepWithNext ? { keepNext: true } : {}),
-    ...(flow.keepLinesTogether ? { keepLines: true } : {}),
-    ...(flow.pageBreakBefore ? { pageBreakBefore: true } : {}),
-    ...(flow.widowControl ? {} : { widowControl: false }),
-  };
-}
-
-/**
- * Parse HTML to DOCX Paragraph array, preserving structure, styles, and embedded images.
- * Handles heading levels, text formatting, colors, fonts, spacing, and base64 images.
- */
-async function htmlToDocxParagraphs(html: string, layout?: PageLayout): Promise<Paragraph[]> {
-  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
-  const paragraphs: Paragraph[] = [];
-  const baseStyle: ReturnType<typeof parseElementStyle> | undefined = layout
-    ? {
-        // System default leaves runs without a font so Word uses its own.
-        fontFamily:
-          layout.fontFamily === SYSTEM_FONT_FAMILY ? undefined : layout.fontFamily,
-        fontSize: Math.round(layout.fontSizePt * 2),
-      }
-    : undefined;
-  const paragraphStyle = layout?.styles?.paragraph;
-
-  async function procesNode(node: Node, inheritedStyle?: ReturnType<typeof parseElementStyle>): Promise<TextRun | ImageRun | null> {
-    if (node.nodeType === 3) {
-      // Text node
-      const text = node.textContent?.trim();
-      if (!text) return null;
-
-      const runConfig: Record<string, unknown> = { text };
-      if (inheritedStyle?.bold) runConfig.bold = true;
-      if (inheritedStyle?.italic) runConfig.italics = true;
-      if (inheritedStyle?.color) runConfig.color = inheritedStyle.color;
-      if (inheritedStyle?.fontFamily) runConfig.font = inheritedStyle.fontFamily;
-      if (inheritedStyle?.fontSize) runConfig.size = inheritedStyle.fontSize;
-
-      return new TextRun(runConfig as Record<string, unknown>);
-    }
-
-    if (node.nodeType !== 1) return null;
-
-    const el = node as Element;
-    const tagName = el.tagName.toLowerCase();
-    // parseElementStyle uses getComputedStyle which can fail on DOMParser
-    // elements (not attached to the live document). Wrap in try-catch to
-    // gracefully degrade to inherited styles only.
-    let elemStyle: ReturnType<typeof parseElementStyle> = {};
-    try {
-      elemStyle = parseElementStyle(el);
-    } catch {
-      // Ignore — DOMParser elements don't support getComputedStyle
-    }
-    const style = { ...inheritedStyle, ...elemStyle };
-
-    // ── Page breaks ──
-    if (
-      (tagName === "div" || tagName === "hr") &&
-      el.hasAttribute("data-page-break")
-    ) {
-      paragraphs.push(new Paragraph({ children: [new PageBreak()] }));
-      return null;
-    }
-
-    // ── Images (from data URLs or regular URLs) ──
-    if (tagName === "img") {
-      const src = el.getAttribute("src") ?? "";
-      if (!src) return null;
-
-      try {
-        // Use fetch() to convert any URL (data: or http:) to raw binary —
-        // this is far more reliable than regex-parsing huge base64 strings.
-        const response = await fetch(src);
-        if (!response.ok) return null;
-
-        const arrayBuffer = await response.arrayBuffer();
-        const data = new Uint8Array(arrayBuffer);
-
-        // Determine image type from the response content-type or src
-        const contentType = response.headers.get("content-type") ?? "";
-        const mimeMatch = contentType.match(/image\/([^;\s]+)/) ?? src.match(/^data:image\/([^;,]+)/);
-        const mime = mimeMatch?.[1]?.toLowerCase() ?? "png";
-        const typeMap: Record<string, "png" | "jpg" | "gif"> = {
-          png: "png", jpg: "jpg", jpeg: "jpg", gif: "gif", webp: "png", "svg+xml": "png", svg: "png",
-        };
-        const type: "png" | "jpg" | "gif" = typeMap[mime] ?? "png";
-
-        // Get intrinsic image dimensions
-        const imgEl = new Image();
-        const dims = await new Promise<{ w: number; h: number }>((resolve) => {
-          imgEl.onload = () => resolve({ w: imgEl.naturalWidth || 400, h: imgEl.naturalHeight || 300 });
-          imgEl.onerror = () => resolve({ w: 400, h: 300 });
-          imgEl.src = src;
-        });
-
-        // Honour the inline style width if present
-        const styleWidthStr = el.getAttribute("style")?.match(/width:\s*(\d+)px/)?.[1];
-        let finalWidth = styleWidthStr ? parseInt(styleWidthStr) : dims.w;
-        let finalHeight = dims.w > 0
-          ? Math.round(dims.h * finalWidth / dims.w)
-          : Math.round(finalWidth * 0.75);
-
-        // Clamp to a sensible DOCX page width (~600 px ≈ 6 inches at 100 dpi)
-        const MAX_WIDTH = 600;
-        if (finalWidth > MAX_WIDTH) {
-          finalHeight = Math.round(finalHeight * MAX_WIDTH / finalWidth);
-          finalWidth = MAX_WIDTH;
-        }
-
-        return new ImageRun({
-          data,
-          transformation: { width: finalWidth, height: finalHeight },
-          type,
-        });
-      } catch (e) {
-        console.error("DOCX: failed to embed <img>", src.slice(0, 120), e);
-      }
-      return null;
-    }
-
-    // ── Encrypted file attachments (fallback if inlining didn't convert them) ──
-    if (tagName === "encrypted-file") {
-      const blobSrc = el.getAttribute("data-src") ?? "";
-      const key = el.getAttribute("data-key") ?? "";
-      const nonce = el.getAttribute("data-nonce") ?? "";
-      const mime = el.getAttribute("data-mime") ?? "";
-      const widthAttr = el.getAttribute("data-width");
-
-      if (!blobSrc || !key || !nonce || !mime.startsWith("image/")) return null;
-
-      try {
-        const response = await fetch(blobSrc);
-        if (!response.ok) return null;
-
-        const encryptedData = await response.arrayBuffer();
-        const decrypted = await decryptFile(encryptedData, key, nonce);
-        const data = new Uint8Array(decrypted);
-
-        const sub = mime.replace("image/", "").toLowerCase();
-        const typeMap: Record<string, "png" | "jpg" | "gif"> = {
-          png: "png", jpg: "jpg", jpeg: "jpg", gif: "gif", webp: "png", "svg+xml": "png",
-        };
-        const type: "png" | "jpg" | "gif" = typeMap[sub] ?? "png";
-
-        // Probe dimensions by loading into an Image
-        const blob = new Blob([decrypted], { type: mime });
-        const objectUrl = URL.createObjectURL(blob);
-        const dims = await new Promise<{ w: number; h: number }>((resolve) => {
-          const img = new Image();
-          img.onload = () => resolve({ w: img.naturalWidth || 400, h: img.naturalHeight || 300 });
-          img.onerror = () => resolve({ w: 400, h: 300 });
-          img.src = objectUrl;
-        });
-        URL.revokeObjectURL(objectUrl);
-
-        let finalWidth = widthAttr ? parseInt(widthAttr) || dims.w : dims.w;
-        let finalHeight = dims.w > 0
-          ? Math.round(dims.h * finalWidth / dims.w)
-          : Math.round(finalWidth * 0.75);
-
-        const MAX_WIDTH = 600;
-        if (finalWidth > MAX_WIDTH) {
-          finalHeight = Math.round(finalHeight * MAX_WIDTH / finalWidth);
-          finalWidth = MAX_WIDTH;
-        }
-
-        return new ImageRun({
-          data,
-          transformation: { width: finalWidth, height: finalHeight },
-          type,
-        });
-      } catch (e) {
-        console.error("DOCX: failed to embed <encrypted-file>", blobSrc.slice(0, 120), e);
-      }
-      return null;
-    }
-
-    // ── Headings ──
-    if (["h1", "h2", "h3", "h4", "h5", "h6"].includes(tagName)) {
-      const level = parseInt(tagName[1]);
-      const text = el.textContent || "";
-      const blockStyle =
-        level === 1
-          ? layout?.styles?.h1
-          : level === 2
-            ? layout?.styles?.h2
-            : level === 3
-              ? layout?.styles?.h3
-              : layout?.styles?.h4;
-
-      const headingLevels: Record<number, "Heading1" | "Heading2" | "Heading3" | "Heading4" | "Heading5" | "Heading6"> = {
-        1: "Heading1",
-        2: "Heading2",
-        3: "Heading3",
-        4: "Heading4",
-        5: "Heading5",
-        6: "Heading6",
-      };
-
-      const headingSizes: Record<number, number> = {
-        1: 56,  // 28pt in half-points
-        2: 48,  // 24pt
-        3: 40,  // 20pt
-        4: 32,  // 16pt
-        5: 28,  // 14pt
-        6: 24,  // 12pt
-      };
-
-      paragraphs.push(
-        new Paragraph({
-          heading: headingLevels[level],
-          ...docxFlow(el, true),
-          alignment: docxAlignment(style.alignment ?? blockStyle?.align),
-          children: [
-            new TextRun({
-              text,
-              bold: blockStyle?.fontWeight ? blockStyle.fontWeight >= 700 : true,
-              size: blockStyle?.fontSizePt
-                ? Math.round(blockStyle.fontSizePt * 2)
-                : headingSizes[level],
-              font: blockStyle?.fontFamily,
-              color: blockStyle?.color,
-              allCaps: blockStyle?.textTransform === "uppercase",
-            }),
-          ],
-          spacing: {
-            before: 200,
-            after: 200,
-            line: Math.round(
-              (style.lineHeight ?? blockStyle?.lineHeight ?? layout?.lineHeight ?? 1.5) * 240,
-            ),
-          },
-        })
-      );
-      return null;
-    }
-
-    // ── Paragraphs ──
-    if (tagName === "p" || tagName === "div") {
-      const children: (TextRun | ImageRun)[] = [];
-      const effectiveStyle = {
-        ...style,
-        ...(paragraphStyle?.fontFamily
-          ? { fontFamily: paragraphStyle.fontFamily }
-          : {}),
-        ...(paragraphStyle?.fontSizePt
-          ? { fontSize: Math.round(paragraphStyle.fontSizePt * 2) }
-          : {}),
-        ...(paragraphStyle?.color ? { color: paragraphStyle.color } : {}),
-      };
-      for (const child of el.childNodes) {
-        try {
-          const result = await procesNode(child, effectiveStyle);
-          if (result instanceof TextRun || result instanceof ImageRun) {
-            children.push(result);
-          }
-        } catch (e) {
-          console.error("DOCX: error processing child in <p>", e);
-        }
-      }
-
-      if (children.length > 0) {
-        paragraphs.push(
-          new Paragraph({
-            children,
-            ...docxFlow(el, false),
-            alignment: docxAlignment(
-              style.alignment ?? paragraphStyle?.align,
-            ),
-            spacing: {
-              before: style.marginTop ?? 100,
-              after: style.marginBottom ?? 100,
-              line: Math.round(
-                (style.lineHeight ?? paragraphStyle?.lineHeight ?? layout?.lineHeight ?? 1.5) * 240,
-              ),
-            },
-          })
-        );
-      }
-      return null;
-    }
-
-    // ── Lists ──
-    if (tagName === "ul" || tagName === "ol") {
-      const items = el.querySelectorAll("li");
-      for (let i = 0; i < items.length; i++) {
-        const li = items[i];
-        const children: (TextRun | ImageRun)[] = [];
-        for (const child of li.childNodes) {
-          const result = await procesNode(child, style);
-          if (result instanceof TextRun || result instanceof ImageRun) children.push(result);
-        }
-        const content = children.length > 0 ? children : [new TextRun(li.textContent || "")];
-        paragraphs.push(
-          new Paragraph({
-            children: content,
-            bullet: { level: 0 },
-            spacing: { line: 360 },
-          })
-        );
-      }
-      return null;
-    }
-
-    // ── Blockquotes ──
-    if (tagName === "blockquote") {
-      const children: (TextRun | ImageRun)[] = [];
-      for (const child of el.childNodes) {
-        const result = await procesNode(child, style);
-        if (result instanceof TextRun || result instanceof ImageRun) children.push(result);
-      }
-      paragraphs.push(
-        new Paragraph({
-          children: children.length > 0 ? children : [new TextRun("")],
-          indent: { left: 720, firstLine: 0 },
-          spacing: {
-            before: 200,
-            after: 200,
-            line: 360,
-          },
-          border: {
-            left: {
-              color: "CCCCCC",
-              space: 1,
-              style: "single",
-              size: 12,
-            },
-          },
-        })
-      );
-      return null;
-    }
-
-    // ── Code blocks ──
-    if (tagName === "pre") {
-      const code = el.textContent || "";
-      paragraphs.push(
-        new Paragraph({
-          children: [new TextRun({ text: code, font: "Courier New" })],
-          spacing: { before: 100, after: 100, line: 240 },
-          shading: { fill: "F4F4F4" },
-        })
-      );
-      return null;
-    }
-
-    // ── Inline text formatting ──
-    if (tagName === "strong" || tagName === "b") {
-      const text = el.textContent || "";
-      return new TextRun({
-        text,
-        bold: true,
-        ...(style.color && { color: style.color }),
-        ...(style.fontFamily && { font: style.fontFamily }),
-      });
-    }
-
-    if (tagName === "em" || tagName === "i") {
-      const text = el.textContent || "";
-      return new TextRun({
-        text,
-        italics: true,
-        ...(style.color && { color: style.color }),
-        ...(style.fontFamily && { font: style.fontFamily }),
-      });
-    }
-
-    if (tagName === "u") {
-      const text = el.textContent || "";
-      return new TextRun({
-        text,
-        underline: {},
-        ...(style.color && { color: style.color }),
-        ...(style.fontFamily && { font: style.fontFamily }),
-      });
-    }
-
-    if (tagName === "a") {
-      const text = el.textContent || "";
-      return new TextRun({
-        text,
-        color: "0070F3",
-        underline: {},
-      });
-    }
-
-    // ── Code (inline) ──
-    if (tagName === "code") {
-      const text = el.textContent || "";
-      return new TextRun({
-        text,
-        font: "Courier New",
-        shading: { fill: "F4F4F4" },
-      });
-    }
-
-    // ── Fallback: process children ──
-    // Collect inline results (images, text) so they aren't silently discarded
-    const fallbackChildren: (TextRun | ImageRun)[] = [];
-    for (const child of el.childNodes) {
-      const result = await procesNode(child, style);
-      if (result instanceof TextRun || result instanceof ImageRun) {
-        fallbackChildren.push(result);
-      }
-    }
-    if (fallbackChildren.length > 0) {
-      paragraphs.push(new Paragraph({ children: fallbackChildren }));
-    }
-
-    return null;
-  }
-
-  // Process body children — collect any inline results (e.g. top-level
-  // <img> tags) that procesNode returns instead of pushing to paragraphs[].
-  const topLevelInline: (TextRun | ImageRun)[] = [];
-  for (const child of doc.body.childNodes) {
-    const result = await procesNode(child, baseStyle);
-    if (result instanceof TextRun || result instanceof ImageRun) {
-      topLevelInline.push(result);
-    }
-  }
-  // Wrap any collected top-level inline content in a paragraph
-  if (topLevelInline.length > 0) {
-    paragraphs.push(new Paragraph({ children: topLevelInline }));
-  }
-
-  // Ensure at least one paragraph
-  if (paragraphs.length === 0) {
-    paragraphs.push(new Paragraph(""));
-  }
-
-  return paragraphs;
 }
 
 /* ── Export formats ────────────────────────────────────────── */
@@ -1615,11 +1050,11 @@ export async function htmlToDocxBlob(
   // section gets its portrait dimensions plus the orientation flag.)
 
   try {
-    // Pass the raw editor HTML directly to htmlToDocxParagraphs.
+    // Pass the raw editor HTML directly to htmlToDocxBlocks.
     // Unlike HTML/PDF export, we do NOT run inlineEncryptedImagesForExport here
     // because the DOMParser + Promise.all + outerHTML mutation pattern can lose
     // sibling images when multiple <encrypted-file> tags share the same parent.
-    // htmlToDocxParagraphs handles <encrypted-file> tags natively by fetching,
+    // htmlToDocxBlocks handles <encrypted-file> tags natively by fetching,
     // decrypting, and creating ImageRun objects from the raw binary data.
     // One Word section per document section: its own page setup, and its
     // own headers/footers only when it has them (otherwise Word links them
@@ -1646,6 +1081,7 @@ export async function htmlToDocxBlob(
     const setups = parts.map((part) => part.setup);
     const fields = { title: options.title, author: options.author };
     let evenAndOdd = false;
+    const orderedLists = new OrderedLists();
     const sections = [];
     for (const [index, part] of parts.entries()) {
       const sectionLayoutValue = sectionLayout(layout, setups, index);
@@ -1688,13 +1124,14 @@ export async function htmlToDocxBlob(
         },
         headers: headers as { default?: Header; first?: Header; even?: Header } | undefined,
         footers: footers as { default?: Footer; first?: Footer; even?: Footer } | undefined,
-        children: await htmlToDocxParagraphs(part.html, layout),
+        children: await htmlToDocxBlocks(part.html, { layout, orderedLists, textWidthTwips }),
       });
     }
 
     // Create and pack OOXML document
     const doc = new Document({
       evenAndOddHeaderAndFooters: evenAndOdd,
+      numbering: { config: orderedLists.config },
       sections,
     });
 
