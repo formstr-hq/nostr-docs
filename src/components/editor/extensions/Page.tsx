@@ -8,7 +8,8 @@ import {
   useEditorState,
   type NodeViewProps,
 } from "@tiptap/react";
-import type { EditorState } from "@tiptap/pm/state";
+import { NodeRange } from "@tiptap/pm/model";
+import { Plugin, TextSelection, type EditorState } from "@tiptap/pm/state";
 import { DocumentPage } from "../DocumentPage";
 import { HeaderFooterBand } from "../HeaderFooterBand";
 import { fixedPageMargins, wordBandPlace, type PageLayout } from "../../../lib/docLayout";
@@ -240,6 +241,31 @@ export const Page = Node.create({
       stopEvent: ({ event }) =>
         !!(event.target as Element | null)?.closest?.("[data-header-footer]"),
     });
+  },
+
+  addProseMirrorPlugins() {
+    const { type } = this;
+    return [
+      new Plugin({
+        // Deleting everything (select all) takes the sheets away with the
+        // text. A page stays a page: what is left goes back on a sheet.
+        appendTransaction(transactions, before, state) {
+          if (!transactions.some((tr) => tr.docChanged)) return null;
+          // Content set by the app (the Notes canvas has no sheets) and edits
+          // from other people, whose own editor puts the sheet back.
+          if (transactions.some((tr) => tr.getMeta("preventUpdate") !== undefined || tr.getMeta("y-sync$"))) return null;
+          const first = before.doc.children.find((node) => node.type === type);
+          if (!first || state.doc.children.some((node) => node.type === type)) return null;
+          const { doc } = state;
+          const tr = state.tr.wrap(new NodeRange(doc.resolve(0), doc.resolve(doc.content.size), 0), [
+            { type, attrs: { section: first.attrs.section } },
+          ]);
+          // The caret on the sheet: "everything" is no place to type in.
+          if (!(state.selection instanceof TextSelection)) tr.setSelection(TextSelection.atStart(tr.doc));
+          return tr;
+        },
+      }),
+    ];
   },
 
   addStorage() {

@@ -2,7 +2,15 @@ import { Extension } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
-import { flowBreaks, paragraphFlow, type FlowBlock, type FlowLine } from "../../../lib/pageFlow";
+import { TableMap } from "@tiptap/pm/tables";
+import {
+  belowColumns,
+  flowPages,
+  paragraphFlow,
+  type FlowBlock,
+  type FlowLine,
+  type FlowPage,
+} from "../../../lib/pageFlow";
 
 /*
  * Pages on screen. A page sheet holds the text between two page breaks the
@@ -26,6 +34,11 @@ export type PageGap = {
   kind: PageGapKind;
   /** Start of a table's header row, drawn again under the gap. */
   repeatRow?: number;
+  /**
+   * The same page break in the other column of a two-column section: blank
+   * space beside the gap that shows it (that gap's number in its sheet).
+   */
+  twinOf?: number;
 };
 
 /** A gap in the state: which sheet it splits and its key there. */
@@ -55,7 +68,7 @@ const slots = new WeakMap<EditorView, Map<string, GapSlot>>();
  * The elements of one gap, kept per key so redrawing a widget reuses them
  * (the footer and header bands React renders into them stay put).
  */
-export function gapSlot(view: EditorView, key: string, kind: PageGapKind): GapSlot {
+export function gapSlot(view: EditorView, key: string, kind: PageGapKind, twinOf?: number): GapSlot {
   let byKey = slots.get(view);
   if (!byKey) slots.set(view, (byKey = new Map()));
   const id = `${key}:${kind === "row" ? "row" : "div"}`;
@@ -67,15 +80,16 @@ export function gapSlot(view: EditorView, key: string, kind: PageGapKind): GapSl
     element.className = name;
     return element;
   };
-  const root = part("pm-page-gap");
+  const root = part(twinOf === undefined ? "pm-page-gap" : "pm-page-gap pm-page-gap-twin");
   root.setAttribute("contenteditable", "false");
+  if (twinOf !== undefined) root.dataset.twinOf = String(twinOf);
   root.setAttribute("data-page-gap", "");
   const fill = part("pm-page-gap-fill");
   const foot = part("pm-page-gap-foot");
   const sep = part("pm-page-gap-sep");
   sep.setAttribute("aria-hidden", "true");
   const head = part("pm-page-gap-head");
-  root.append(fill, foot, sep, head);
+  root.append(...(twinOf === undefined ? [fill, foot, sep, head] : [fill]));
 
   let outer = root;
   if (kind === "row") {
@@ -84,7 +98,6 @@ export function gapSlot(view: EditorView, key: string, kind: PageGapKind): GapSl
     outer.className = "pm-page-gap-row";
     outer.setAttribute("contenteditable", "false");
     const cell = document.createElement("td");
-    cell.colSpan = 1000;
     cell.append(root);
     outer.append(cell);
   }
@@ -112,6 +125,11 @@ function gapValid(doc: ProseMirrorNode, gap: PageGap): boolean {
   return !$pos.parent.isTextblock && $pos.depth >= 1;
 }
 
+/** How many columns the table around a row gap has. */
+function tableColumns(doc: ProseMirrorNode, gap: PageGap): number {
+  return gap.kind === "row" ? TableMap.get(doc.resolve(gap.pos).parent).width : 0;
+}
+
 function placeGaps(doc: ProseMirrorNode, gaps: PageGap[]): PlacedGap[] {
   const sheets = sheetsOf(doc);
   const counts = new Map<number, number>();
@@ -121,12 +139,21 @@ function placeGaps(doc: ProseMirrorNode, gaps: PageGap[]): PlacedGap[] {
     const sheet = sheets.findIndex((range) => gap.pos > range.from && gap.pos < range.to);
     if (sheet < 0) continue;
     const ordinal = counts.get(sheet) ?? 0;
-    counts.set(sheet, ordinal + 1);
+    // A break's other column: it only shows beside the gap it belongs to.
+    if (gap.twinOf !== undefined && gap.twinOf >= ordinal) continue;
+    if (gap.twinOf === undefined) counts.set(sheet, ordinal + 1);
     const repeatRow =
       gap.repeatRow !== undefined && doc.nodeAt(gap.repeatRow)?.type.name === "tableRow"
         ? gap.repeatRow
         : undefined;
-    placed.push({ pos: gap.pos, kind: gap.kind, repeatRow, sheet, key: `${sheet}:${ordinal}` });
+    placed.push({
+      pos: gap.pos,
+      kind: gap.kind,
+      repeatRow,
+      twinOf: gap.twinOf,
+      sheet,
+      key: gap.twinOf === undefined ? `${sheet}:${ordinal}` : `${sheet}:${gap.twinOf}:twin`,
+    });
   }
   return placed;
 }
@@ -138,10 +165,18 @@ function stopAll() {
 function decorationsFor(doc: ProseMirrorNode, gaps: PlacedGap[]): DecorationSet {
   const decorations: Decoration[] = [];
   for (const gap of gaps) {
+    const columns = tableColumns(doc, gap);
+    const draw = (view: EditorView) => {
+      const { outer } = gapSlot(view, gap.key, gap.kind, gap.twinOf);
+      // Exactly the table's own columns: one more would take width from them.
+      const cell = outer.querySelector<HTMLTableCellElement>(":scope > td");
+      if (cell && cell.colSpan !== columns) cell.colSpan = columns;
+      return outer;
+    };
     decorations.push(
-      Decoration.widget(gap.pos, (view) => gapSlot(view, gap.key, gap.kind).outer, {
+      Decoration.widget(gap.pos, draw, {
         side: -2,
-        key: `page-gap:${gap.key}:${gap.kind}`,
+        key: `page-gap:${gap.key}:${gap.kind}:${columns}`,
         ignoreSelection: true,
         stopEvent: stopAll,
         marks: [],
@@ -183,16 +218,18 @@ function build(doc: ProseMirrorNode, gaps: PageGap[]): PaginationState {
   return { gaps: placed, decorations: decorationsFor(doc, placed) };
 }
 
-/** The gaps in each page sheet, in order. */
+/** The gaps in each page sheet, one per page break, in order. */
 export function sheetGaps(state: EditorState, sheet: number): PlacedGap[] {
-  return (paginationKey.getState(state)?.gaps ?? []).filter((gap) => gap.sheet === sheet);
+  return (paginationKey.getState(state)?.gaps ?? []).filter(
+    (gap) => gap.sheet === sheet && gap.twinOf === undefined,
+  );
 }
 
 /** How many extra pages each page sheet runs over (index = sheet). */
 export function sheetGapCounts(state: EditorState): number[] {
   const counts: number[] = [];
   for (const gap of paginationKey.getState(state)?.gaps ?? []) {
-    counts[gap.sheet] = (counts[gap.sheet] ?? 0) + 1;
+    if (gap.twinOf === undefined) counts[gap.sheet] = (counts[gap.sheet] ?? 0) + 1;
   }
   return Array.from(counts, (count) => count ?? 0);
 }
@@ -286,7 +323,9 @@ function measureSheet(view: EditorView, sheet: ProseMirrorNode, sheetPos: number
     (index === 0 ? firstTop : (drawn(headGuess, index - 1) ?? firstTop)) -
     (drawn(footGuess, index) ?? lastFoot);
 
-  const units: Unit[] = [];
+  // Blocks one below the other; a two-column section starts a new list for
+  // each of its columns, and one for what follows it.
+  let units: Unit[] = [];
   const topOf = (lead: Lead) => lead.element.getBoundingClientRect().top - px(getComputedStyle(lead.element).marginTop) - origin;
 
   const textUnit = (node: ProseMirrorNode, pos: number, element: HTMLElement, lead: Lead) => {
@@ -371,15 +410,78 @@ function measureSheet(view: EditorView, sheet: ProseMirrorNode, sheetPos: number
     }
   };
 
-  sheet.forEach((child, offset) => walk(child, sheetPos + 1 + offset, null));
-
   const gaps: PageGap[] = [];
-  for (const cut of flowBreaks(units.map((unit) => unit.block), bodyHeight)) {
-    const gap = units[cut.block].gapAt(cut.line);
+  let at: FlowPage | undefined;
+  /** Breaks the units collected so far into pages, from where the flow is (`from`) on. */
+  const flow = (from: FlowPage | undefined): { gaps: (PageGap | null)[]; end: FlowPage } => {
+    const flowed = flowPages(units.map((unit) => unit.block), bodyHeight, from);
+    const cuts = flowed.breaks.map((cut) => units[cut.block].gapAt(cut.line));
+    units = [];
     // The sheet's own start is never a gap (it's where the page begins).
-    if (gap && gap.pos > sheetPos + 1) gaps.push(gap);
-  }
+    return { gaps: cuts.map((gap) => (gap && gap.pos > sheetPos + 1 ? gap : null)), end: flowed.end };
+  };
+  const flowUnits = () => {
+    if (units.length === 0) return;
+    const flowed = flow(at);
+    gaps.push(...flowed.gaps.filter((gap) => gap !== null));
+    at = flowed.end;
+  };
+
+  sheet.forEach((child, offset) => {
+    const pos = sheetPos + 1 + offset;
+    const element = child.type.name === "columns" ? view.nodeDOM(pos) : null;
+    const boxes = element instanceof HTMLElement ? columnBoxes(view, child, pos) : [];
+    if (!(element instanceof HTMLElement) || boxes.length < 2) {
+      walk(child, pos, null);
+      return;
+    }
+    // Columns side by side, each split on its own.
+    const before = units;
+    const columns = boxes.map((column) => {
+      units = [];
+      column.node.forEach((block, inside) => walk(block, column.pos + 1 + inside, null));
+      return { units, bottom: column.element.getBoundingClientRect().bottom - origin };
+    });
+    units = before;
+    // What comes before may have to stay with the section's first lines, and
+    // the whole section starts the next page when those don't fit.
+    const top = topOf({ pos, element });
+    const firstLines = columns.map((column) => column.units[0]?.block.lines[0]?.bottom ?? top);
+    units.push({
+      block: { lines: [{ top, bottom: Math.max(...firstLines) }], keepTogether: true },
+      gapAt: () => ({ pos, kind: "block" }),
+    });
+    flowUnits();
+    const start = at!;
+    const flowed = columns.map((column) => {
+      units = column.units;
+      return { ...flow(start), bottom: column.bottom };
+    });
+    // One gap shows each page break; the other column only leaves room for it.
+    const shown = new Map<number, number>();
+    for (const column of flowed) {
+      column.gaps.forEach((gap, index) => {
+        if (!gap) return;
+        const twinOf = shown.get(index);
+        if (twinOf === undefined) shown.set(index, gaps.filter((known) => known.twinOf === undefined).length);
+        gaps.push(twinOf === undefined ? gap : { ...gap, twinOf });
+      });
+    }
+    at = belowColumns(flowed);
+  });
+  flowUnits();
   return gaps;
+}
+
+/** A two-column section's columns, when they are drawn side by side (not in a narrow window). */
+function columnBoxes(view: EditorView, section: ProseMirrorNode, pos: number) {
+  const boxes: { node: ProseMirrorNode; pos: number; element: HTMLElement }[] = [];
+  section.forEach((node, offset) => {
+    const element = view.nodeDOM(pos + 1 + offset);
+    if (element instanceof HTMLElement) boxes.push({ node, pos: pos + 1 + offset, element });
+  });
+  const lefts = new Set(boxes.map((box) => Math.round(box.element.getBoundingClientRect().left)));
+  return lefts.size === boxes.length ? boxes : [];
 }
 
 /** Heights of the footer (with the bottom margin) and header (with the top) in each drawn gap. */
@@ -387,6 +489,7 @@ function drawnBands(page: HTMLElement): { foot: number[]; head: number[] } {
   const foot: number[] = [];
   const head: number[] = [];
   for (const root of gapRoots(page)) {
+    if (root.dataset.twinOf !== undefined) continue;
     foot.push((root.querySelector(".pm-page-gap-foot") as HTMLElement | null)?.offsetHeight ?? 0);
     head.push((root.querySelector(".pm-page-gap-head") as HTMLElement | null)?.offsetHeight ?? 0);
   }
@@ -437,7 +540,13 @@ function measure(view: EditorView): PageGap[] {
 function sameGaps(a: PageGap[], b: PageGap[]): boolean {
   return (
     a.length === b.length &&
-    a.every((gap, i) => gap.pos === b[i].pos && gap.kind === b[i].kind && gap.repeatRow === b[i].repeatRow)
+    a.every(
+      (gap, i) =>
+        gap.pos === b[i].pos &&
+        gap.kind === b[i].kind &&
+        gap.repeatRow === b[i].repeatRow &&
+        gap.twinOf === b[i].twinOf,
+    )
   );
 }
 
@@ -502,8 +611,16 @@ function sizeGaps(view: EditorView) {
       if (head) setStyle(head, "padding", `${style.paddingTop} ${style.paddingRight} 0 ${style.paddingLeft}`);
     }
     let pageTop = page.getBoundingClientRect().top;
+    const shown = roots.filter((root) => root.dataset.twinOf === undefined);
     for (const root of roots) {
       const fill = root.querySelector<HTMLElement>(".pm-page-gap-fill");
+      const twin = shown[Number(root.dataset.twinOf)];
+      if (fill && twin) {
+        // As far down as the gap it stands beside.
+        const height = Math.max(0, twin.getBoundingClientRect().bottom - fill.getBoundingClientRect().top);
+        if (Math.abs(fill.offsetHeight - height) > 0.5) fill.style.height = `${height}px`;
+        continue;
+      }
       const foot = root.querySelector<HTMLElement>(".pm-page-gap-foot");
       const sep = root.querySelector<HTMLElement>(".pm-page-gap-sep");
       if (!fill || !foot || !sep) continue;
@@ -623,6 +740,7 @@ export const Pagination = Extension.create({
                 pos: result.pos,
                 kind: gap.kind,
                 repeatRow: gap.repeatRow === undefined ? undefined : tr.mapping.map(gap.repeatRow, 1),
+                twinOf: gap.twinOf,
               });
             }
             return build(state.doc, mapped);

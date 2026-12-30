@@ -586,6 +586,8 @@
   text-align: left;
   white-space: normal;
 }
+/* The same page break in a section's other column: blank, beside the gap. */
+.pm-page-gap-twin { pointer-events: none; }
 .pm-page-gap-foot,
 .pm-page-gap-head {
   position: relative;

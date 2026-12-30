@@ -32,6 +32,9 @@ export type FlowBlock = {
 /** A page start: the block and line that begin it. */
 export type FlowBreak = { block: number; line: number };
 
+/** A place in the flow: the page it is on, and where in the flow that page's body starts. */
+export type FlowPage = { page: number; top: number };
+
 type Cursor = { block: number; line: number };
 
 function next(blocks: FlowBlock[], at: Cursor): Cursor | null {
@@ -83,23 +86,40 @@ export function flowBreaks(
   blocks: FlowBlock[],
   pageHeight: (page: number) => number,
 ): FlowBreak[] {
+  return flowPages(blocks, pageHeight).breaks;
+}
+
+/**
+ * flowBreaks for a part of a flow: with `from`, the first block goes on a page
+ * that is already begun, so it may itself start the next one. Also tells
+ * where the part ends, for the part after it to go on from.
+ */
+export function flowPages(
+  blocks: FlowBlock[],
+  pageHeight: (page: number) => number,
+  from?: FlowPage,
+): { breaks: FlowBreak[]; end: FlowPage } {
   const breaks: FlowBreak[] = [];
+  const firstPage = from?.page ?? 0;
   let start: Cursor | null = null;
   for (let b = 0; b < blocks.length && !start; b += 1) {
     if (blocks[b].lines.length > 0) start = { block: b, line: 0 };
   }
   // A guard against measurement that never moves on (it always does).
   const limit = blocks.reduce((sum, block) => sum + block.lines.length, 0) + 1;
+  let top = from?.top ?? (start ? lineAt(blocks, start).top : 0);
+  /** The page was begun before these blocks: their first line may be the one to break at. */
+  let begun = !!from;
 
   while (start && breaks.length < limit) {
-    const top = lineAt(blocks, start).top;
-    const bottom = top + Math.max(1, pageHeight(breaks.length));
+    const page: Cursor = start;
+    const bottom = top + Math.max(1, pageHeight(firstPage + breaks.length));
 
     // The first line that starts a new page: a forced break, or the first
     // line that runs past the page's bottom.
     let overflow: Cursor | null = null;
     let forced = false;
-    for (let at = next(blocks, start); at; at = next(blocks, at)) {
+    for (let at = begun ? page : next(blocks, page); at; at = next(blocks, at)) {
       if (at.line === 0 && blocks[at.block].pageBreakBefore) {
         overflow = at;
         forced = true;
@@ -118,7 +138,7 @@ export function flowBreaks(
     if (forced) {
       cut = overflow;
     } else {
-      for (let at: Cursor | null = overflow; at && after(at, start); at = previous(blocks, at)) {
+      for (let at: Cursor | null = overflow; at && (begun || after(at, page)); at = previous(blocks, at)) {
         if (breakAllowed(blocks, at)) {
           cut = at;
           break;
@@ -129,8 +149,19 @@ export function flowBreaks(
     }
     breaks.push({ block: cut.block, line: cut.line });
     start = cut;
+    top = lineAt(blocks, cut).top;
+    begun = false;
   }
-  return breaks;
+  return { breaks, end: { page: firstPage + breaks.length, top } };
+}
+
+/** Where the flow goes on below columns set side by side: under the one that reaches furthest. */
+export function belowColumns(columns: { end: FlowPage; bottom: number }[]): FlowPage {
+  const page = Math.max(...columns.map((column) => column.end.page));
+  const used = Math.max(
+    ...columns.filter((column) => column.end.page === page).map((column) => column.bottom - column.end.top),
+  );
+  return { page, top: Math.max(...columns.map((column) => column.bottom)) - used };
 }
 
 /*
