@@ -131,6 +131,14 @@ test("Tab in a table goes to the next cell", async ({ page }) => {
   await editorSurface(page).click();
   await paste(page, "<table><tbody><tr><td><p>One</p></td><td><p>Two</p></td></tr></tbody></table>");
   await page.locator(".tiptap td").first().click();
+  // The paste leaves the cursor in the last cell, where Tab adds a row: wait for the click to move it.
+  await expect
+    .poll(() =>
+      page.locator(".tiptap").first().evaluate(
+        (element) => (element as unknown as { editor: { state: { selection: { $from: { parent: { textContent: string } } } } } }).editor.state.selection.$from.parent.textContent,
+      ),
+    )
+    .toBe("One");
   await page.keyboard.press("Tab");
   await page.keyboard.type("Second");
   await expect(page.locator(".tiptap td").nth(1)).toContainText("Second");
