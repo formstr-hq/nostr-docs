@@ -18,7 +18,7 @@ import {
 import { replaceEmbeddedImagesWithBlossom } from "../lib/ooxml/blobRefs";
 import { initDesktopApp, isDesktopApp, onOpenedDocument, pickDocumentFile } from "../lib/platform";
 import { setCloudSyncStatus } from "../lib/storage/cloudSync";
-import { pageOfFolderPath } from "../lib/storage/pagesFolder";
+import { onKeptCopy, pageOfFolderPath } from "../lib/storage/pagesFolder";
 import { useBlossomServers } from "./BlossomContext";
 import { useDocMetadata } from "./DocMetadataContext";
 import { useDocumentContext } from "./DocumentContext";
@@ -56,6 +56,8 @@ export function LocalFilesProvider({
   const { servers, requireUploadServers } = useBlossomServers();
   const { user } = useUser();
   const [error, setError] = useState<string | null>(null);
+  const [keptCopy, setKeptCopy] = useState<string | null>(null);
+  useEffect(() => onKeptCopy(setKeptCopy), []);
 
   const openPath = useCallback(
     (path: string) => {
@@ -194,6 +196,11 @@ export function LocalFilesProvider({
       {children}
       <Snackbar open={!!error} autoHideDuration={6000} onClose={() => setError(null)}>
         <Alert severity="error">{error}</Alert>
+      </Snackbar>
+      <Snackbar open={!!keptCopy} autoHideDuration={10000} onClose={() => setKeptCopy(null)}>
+        <Alert severity="info" onClose={() => setKeptCopy(null)}>
+          The page is deleted. Its Word copy was changed in another app, so it stays in your folder: {keptCopy}
+        </Alert>
       </Snackbar>
     </LocalFilesContext.Provider>
   );

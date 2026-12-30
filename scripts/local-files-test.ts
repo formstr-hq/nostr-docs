@@ -1,5 +1,6 @@
 // Checks for editing Markdown and text files in place: what wasn't edited must come back byte for byte.
-import { joinText, splitText } from "../src/lib/localFiles";
+import { joinText, splitText, trimLocalFiles, type LocalFileEntry } from "../src/lib/localFiles";
+import { samePath } from "../src/lib/platform";
 import { mergeMarkdown, sameMarkdown } from "../src/lib/markdownMerge";
 
 let failures = 0;
@@ -95,4 +96,16 @@ for (const text of ["﻿---\ntitle: x\n---\n\n# Hi\r\nthere\r\n".replace(/\r?\n/
   const { body, shell } = splitText(text, "md");
   check(`line ends, BOM and front matter survive (${JSON.stringify(text.slice(0, 12))})`, joinText(body, shell), text);
 }
+check("on Linux, capitals make another file", samePath("/a/notes.md", "/a/Notes.md", true), false);
+check("on Windows and macOS they don't", samePath("C:\\notes.md", "C:\\Notes.md", false), true);
+
+const listed = (id: string, more: Partial<LocalFileEntry> = {}): LocalFileEntry => ({ id, path: id, name: id, format: "md", openedAt: 0, ...more });
+const ids = (entries: LocalFileEntry[]) => entries.map((entry) => entry.id).join("");
+check("the oldest file drops off a full list", ids(trimLocalFiles([listed("a"), listed("b"), listed("c")], 2)), "ab");
+check("one with unsaved edits doesn't", ids(trimLocalFiles([listed("a"), listed("b"), listed("c", { unsaved: true })], 2)), "ac");
+check(
+  "nor one still to be uploaded, nor the one just opened",
+  ids(trimLocalFiles([listed("a"), listed("b", { cloud: { address: "x", version: 1, owed: true } }), listed("c", { unsaved: true })], 1)),
+  "abc",
+);
 console.log(failures === 0 ? "All local file checks passed." : `${failures} FAILED.`);

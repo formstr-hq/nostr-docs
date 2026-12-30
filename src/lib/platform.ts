@@ -13,6 +13,14 @@ export { isDesktopApp };
 const APP_URL = "https://pages.formstr.app";
 const APP_SCHEME = "formstr-pages:";
 
+/**
+ * Whether two paths name the same file. Windows and macOS treat names that
+ * differ only in capitals as one; on Linux they are two files.
+ */
+export function samePath(a: string, b: string, exact = /linux/i.test(navigator.userAgent)): boolean {
+  return exact ? a === b : a.localeCompare(b, undefined, { sensitivity: "accent" }) === 0;
+}
+
 /** Bytes per IPC call when the desktop app reads or writes a file. */
 const FILE_CHUNK_BYTES = 8 * 1024 * 1024;
 

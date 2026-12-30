@@ -7,20 +7,20 @@ import { useUser } from "../contexts/UserContext";
 import { useTextSuggest, type TextSuggestHook } from "../hooks/useTextSuggest";
 import { DEFAULT_PAGE_LAYOUT } from "../lib/docLayout";
 import {
-  changedOnDisk,
   dropRecovery,
   forgetLocalFile,
   keepRecovery,
   loadLocalFile,
   localFile,
   readRecovery,
+  diskStat,
   sameStat,
   updateLocalFile,
   writeLocalFile,
   type LocalContent,
   type LocalSnapshot,
 } from "../lib/localFiles";
-import { revealFile } from "../lib/platform";
+import { revealFile, type FileStat } from "../lib/platform";
 import FileSyncButton from "./FileSyncButton";
 import ConfirmModal from "./common/ConfirmModal";
 import { DocumentEditorController, REOPEN_SHARE_KEY, type LocalFileSession } from "./editor/DocEditorController";
@@ -50,6 +50,9 @@ export default function LocalFilePage() {
   const contentRef = useRef<LocalContent | null>(null);
   // What the file holds now, for uploads that don't follow a save.
   const savedRef = useRef<LocalSnapshot | null>(null);
+  // The state of the file these edits were made on, and the changed one the user chose not to load.
+  const baseRef = useRef<FileStat | null>(null);
+  const turnedDownRef = useRef<FileStat | null>(null);
   const loads = useRef(0);
 
   const upload = useCallback(
@@ -86,6 +89,9 @@ export default function LocalFilePage() {
           return;
         }
         if (!useRecovery) dropRecovery(id);
+        const base = { stat: recovery?.stat ?? content.stat };
+        baseRef.current = base.stat;
+        turnedDownRef.current = null;
         contentRef.current = content;
         setNotes(content.notes);
         setRecovered(!!recovery);
@@ -105,16 +111,19 @@ export default function LocalFilePage() {
             uploadRef.current(snapshot);
           },
           keep: (snapshot) => {
-            if (snapshot) keepRecovery(id, content.stat, snapshot);
+            if (snapshot) keepRecovery(id, base.stat, snapshot);
             else dropRecovery(id);
           },
           save: async (snapshot) => {
-            if (await changedOnDisk(current, content.stat)) {
+            const now = await diskStat(current);
+            if (now && !sameStat(now, base.stat)) {
               const overwrite = await new Promise<boolean>((resolve) => setAskOverwrite(() => resolve));
               setAskOverwrite(null);
               if (!overwrite) return false;
             }
-            content.stat = await writeLocalFile(current, content, snapshot);
+            base.stat = await writeLocalFile(current, content, snapshot);
+            content.stat = base.stat;
+            baseRef.current = base.stat;
             updateLocalFile(id, { savedAt: Date.now() });
             dropRecovery(id);
             setRecovered(false);
@@ -157,12 +166,20 @@ export default function LocalFilePage() {
   useEffect(() => {
     const check = async () => {
       const current = localFile(id);
-      const content = contentRef.current;
-      if (current && content) setChangedOutside(await changedOnDisk(current, content.stat));
+      if (!current || !baseRef.current) return;
+      const now = await diskStat(current);
+      setChangedOutside(!!now && !sameStat(now, baseRef.current) && !sameStat(now, turnedDownRef.current));
     };
     window.addEventListener("focus", check);
     return () => window.removeEventListener("focus", check);
   }, [id]);
+
+  // Edits stay, and so does the question before a save replaces the other app's changes.
+  const keepMine = async () => {
+    setChangedOutside(false);
+    const current = localFile(id);
+    if (current) turnedDownRef.current = await diskStat(current);
+  };
 
   if (state.step === "loading") {
     return (
@@ -249,7 +266,7 @@ export default function LocalFilePage() {
               <Button color="inherit" size="small" onClick={() => void load(false)}>
                 Load the file
               </Button>
-              <Button color="inherit" size="small" onClick={() => setChangedOutside(false)}>
+              <Button color="inherit" size="small" onClick={() => void keepMine()}>
                 Keep mine
               </Button>
             </>

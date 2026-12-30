@@ -1,7 +1,8 @@
 // Desktop: every page of yours keeps a real Word copy in Documents/Formstr Pages, like a synced folder.
 //
 // The copy is written after the page is saved or opened on this computer (it is a copy: the page itself lives on
-// your relays and storage servers). Renaming the page renames the file; deleting the page deletes it. Opening a
+// your relays and storage servers). Renaming the page renames the file; deleting the page deletes it, unless it was
+// changed outside the app: that work exists nowhere else, so the file stays. Opening a
 // copy from Explorer or Finder opens its page, and a copy changed outside the app (in Word, say) is noticed when
 // its page is opened, so those changes can be taken in.
 
@@ -10,6 +11,7 @@ import {
   isDesktopApp,
   pagesFolder,
   removeFromPagesFolder,
+  samePath,
   writeFileAt,
   type FileStat,
 } from "../platform";
@@ -52,10 +54,6 @@ export function fileNameFor(title: string): string {
   return cleaned && !reserved ? cleaned : "Untitled";
 }
 
-function samePath(a: string, b: string): boolean {
-  return a.localeCompare(b, undefined, { sensitivity: "accent" }) === 0;
-}
-
 function joinPath(dir: string, name: string): string {
   const separator = dir.includes("\\") ? "\\" : "/";
   return dir.endsWith(separator) ? dir + name : dir + separator + name;
@@ -84,10 +82,7 @@ export function writeFolderCopy(
     const dir = await folder();
     const index = readIndex();
     const current = index[address];
-    if (current) {
-      const now = await fileStat(current.path).catch(() => null);
-      if (now && (now.size !== current.size || now.modified !== current.modified)) return null;
-    }
+    if (current && (await editedOutside(current))) return null;
     const taken = Object.entries(index)
       .filter(([other]) => other !== address)
       .map(([, copy]) => copy.path);
@@ -107,7 +102,8 @@ export function writeFolderCopy(
     }
     if (!path) return null;
     const blob = await content();
-    if (!blob) return null;
+    // Making the file takes a moment: changed in the meantime?
+    if (!blob || (current && (await editedOutside(current)))) return null;
     const stat = await writeFileAt(path, blob);
     if (current && !samePath(current.path, path)) await removeFromPagesFolder(current.path).catch(() => {});
     const copy: FolderCopy = { path, ...stat };
@@ -116,7 +112,28 @@ export function writeFolderCopy(
   });
 }
 
-/** Deletes a page's copy (the page was deleted). */
+/** Whether a copy holds changes made outside the app. When the file can't be checked, it may. */
+async function editedOutside(copy: FolderCopy): Promise<boolean> {
+  try {
+    const now = await fileStat(copy.path);
+    return !!now && (now.size !== copy.size || now.modified !== copy.modified);
+  } catch {
+    return true;
+  }
+}
+
+const keptListeners = new Set<(path: string) => void>();
+
+/** Calls `listener` when a deleted page's copy was kept. Returns the unsubscribe function. */
+export function onKeptCopy(listener: (path: string) => void): () => void {
+  keptListeners.add(listener);
+  return () => keptListeners.delete(listener);
+}
+
+/**
+ * Deletes a page's copy (the page was deleted). One with changes made outside the app stays in the folder, as the
+ * user's own file from then on.
+ */
 export function removeFolderCopy(address: string): Promise<void> {
   if (!isDesktopApp()) return Promise.resolve();
   return serial(async () => {
@@ -124,9 +141,12 @@ export function removeFolderCopy(address: string): Promise<void> {
     const current = index[address];
     if (!current) return;
     await folder();
-    await removeFromPagesFolder(current.path).catch(() => {});
-    delete index[address];
-    kvSetJson(INDEX_KEY, index);
+    const keep = await editedOutside(current);
+    if (!keep) await removeFromPagesFolder(current.path).catch(() => {});
+    const left = readIndex();
+    delete left[address];
+    kvSetJson(INDEX_KEY, left);
+    if (keep) for (const listener of keptListeners) listener(current.path);
   });
 }
 

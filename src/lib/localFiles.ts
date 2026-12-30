@@ -7,7 +7,7 @@ import type { JSONContent } from "@tiptap/core";
 import type { PageLayout } from "./docLayout";
 import { serializeRichDocument } from "./documentFormat";
 import { docxToRichDocument, richDocumentToDocxBlob } from "./docxToDocument";
-import { fileStat, readFileAt, writeFileAt, type FileStat, type OpenedFile } from "./platform";
+import { fileStat, readFileAt, samePath, writeFileAt, type FileStat, type OpenedFile } from "./platform";
 import { kvGet, kvGetJson, kvSet, kvSetJson } from "./storage/kv";
 import { readDocCopy, removeDocCopy, writeDocCopy } from "./storage/docs";
 
@@ -21,6 +21,8 @@ export interface LocalFileEntry {
   openedAt: number;
   /** Last saved from this app. */
   savedAt?: number;
+  /** Has edits the file doesn't (a recovery copy). */
+  unsaved?: boolean;
   /** Also kept as a page in the user's account: uploaded after it opens and after every save. */
   upload?: boolean;
   cloud?: {
@@ -96,9 +98,15 @@ export function formatOf(path: string): LocalFormat | null {
   return extension === "md" || extension === "markdown" ? "md" : null;
 }
 
-function samePath(a: string, b: string): boolean {
-  // Windows and macOS treat names case-insensitively, the usual setup on both.
-  return a.localeCompare(b, undefined, { sensitivity: "accent" }) === 0;
+/** The list cut to its length, newest first. The one just opened stays, and a file with unsaved edits or an upload still owed never drops off. */
+export function trimLocalFiles(entries: LocalFileEntry[], max = MAX_LISTED): LocalFileEntry[] {
+  let excess = entries.length - max;
+  const kept: LocalFileEntry[] = [];
+  for (const entry of [...entries].reverse()) {
+    if (excess > 0 && entry !== entries[0] && !entry.unsaved && !entry.cloud?.owed) excess -= 1;
+    else kept.unshift(entry);
+  }
+  return kept;
 }
 
 /** Puts a file at the top of the list (once per path) and returns its entry. */
@@ -113,10 +121,11 @@ export function rememberLocalFile(path: string, upload?: boolean): LocalFileEntr
     format,
     openedAt: Date.now(),
     ...(known?.cloud ? { cloud: known.cloud } : {}),
+    ...(known?.unsaved ? { unsaved: true } : {}),
     // A file seen before keeps its own choice; a new one follows the app-wide one.
     ...((upload ?? (known ? known.upload : syncAllFiles())) ? { upload: true } : {}),
   };
-  store([entry, ...localFiles().filter((other) => other.id !== entry.id)].slice(0, MAX_LISTED));
+  store(trimLocalFiles([entry, ...localFiles().filter((other) => other.id !== entry.id)]));
   return entry;
 }
 
@@ -226,10 +235,9 @@ export function sameStat(a: FileStat | null | undefined, b: FileStat | null | un
   return !!a && !!b && a.size === b.size && a.modified === b.modified;
 }
 
-/** Whether the file on disk is no longer the one that was read (edited in Word, say). Missing files don't count. */
-export async function changedOnDisk(entry: LocalFileEntry, known: FileStat): Promise<boolean> {
-  const now = await fileStat(entry.path).catch(() => null);
-  return !!now && !sameStat(now, known);
+/** The file as it is on disk now, to tell whether another app changed it. null when it isn't there. */
+export function diskStat(entry: LocalFileEntry): Promise<FileStat | null> {
+  return fileStat(entry.path).catch(() => null);
 }
 
 // ---- Recovery copies ---------------------------------------------------------------------------
@@ -243,9 +251,16 @@ export interface RecoveryCopy {
 
 const recoveryKey = (id: string) => `file:${id}`;
 
+/** Notes on the list whether a file has unsaved edits (only when that changes). */
+function markUnsaved(id: string, unsaved: boolean): void {
+  const entry = localFile(id);
+  if (entry && !!entry.unsaved !== unsaved) updateLocalFile(id, { unsaved: unsaved || undefined });
+}
+
 export function keepRecovery(id: string, stat: FileStat, snapshot: LocalSnapshot): void {
   const raw = snapshot.doc ? serializeRichDocument(snapshot.doc) : snapshot.markdown;
   writeDocCopy(recoveryKey(id), { raw, layout: snapshot.layout, stat } satisfies RecoveryCopy);
+  markUnsaved(id, true);
 }
 
 export function readRecovery(id: string): Promise<RecoveryCopy | null> {
@@ -254,4 +269,5 @@ export function readRecovery(id: string): Promise<RecoveryCopy | null> {
 
 export function dropRecovery(id: string): void {
   removeDocCopy(recoveryKey(id));
+  markUnsaved(id, false);
 }
