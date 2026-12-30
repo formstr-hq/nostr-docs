@@ -93,6 +93,14 @@ test("Page setup changes the headings of a page from Word", async ({ page }) => 
   // The dialog shows the size the heading has.
   expect(Math.round((Number(await setup.getByLabel("Heading 1 size").inputValue()) * 96) / 72)).toBe(before.size);
   await setup.getByLabel("Heading 1 size").fill("40");
+  // The page changing meanwhile (a save, someone else's edit) leaves what was typed.
+  await page.locator(".tiptap").first().evaluate((element) => {
+    const { editor } = element as unknown as { editor: { commands: { insertContentAt: (at: number, text: string) => boolean }; state: { doc: { content: { size: number } } } } };
+    editor.commands.insertContentAt(editor.state.doc.content.size - 2, " and more");
+  });
+  await expect(page.locator(".tiptap").first()).toContainText("and more");
+  await page.waitForTimeout(500);
+  await expect(setup.getByLabel("Heading 1 size")).toHaveValue("40");
   await setup.getByLabel("Base font").fill("Georgia");
   await setup.getByRole("button", { name: /^(Apply|Save|Done)/ }).click();
   await expect.poll(async () => (await look()).size).toBe(53);
