@@ -259,9 +259,11 @@ function runProperties(
  * For each character of an edited paragraph, the source run it came from:
  * characters before and after the edit keep their own run, new text takes the
  * run it was typed into. This is what keeps formatting the editor doesn't show
- * (highlighting, language, character styles) when only a word changes.
+ * (highlighting, language, character styles) when only a word changes. New text
+ * right after a footnote's number, or after a link it isn't part of (`linked`),
+ * takes the nearest ordinary text's run: it isn't one more number or link.
  */
-function runLookup(source: OoxmlRun[], next: string): (offset: number) => number {
+function runLookup(source: OoxmlRun[], next: string): (offset: number, linked: boolean) => number {
   const runAt: number[] = [];
   let before = "";
   source.forEach((run, index) => {
@@ -278,11 +280,16 @@ function runLookup(source: OoxmlRun[], next: string): (offset: number) => number
   ) {
     suffix += 1;
   }
-  return (offset) => {
+  const typedInto = (at: number, linked: boolean): number => {
+    const fits = (index: number) => !source[index].rawXml && (linked || !source[index].href);
+    for (let index = at; index >= 0; index -= 1) if (fits(index)) return index;
+    return source.findIndex((_, index) => index > at && fits(index));
+  };
+  return (offset, linked) => {
     if (runAt.length === 0) return source.length > 0 ? 0 : -1;
     if (offset < prefix) return runAt[offset];
     if (offset >= next.length - suffix) return runAt[before.length - (next.length - offset)];
-    return runAt[Math.max(0, Math.min(prefix > 0 ? prefix - 1 : 0, runAt.length - 1))];
+    return typedInto(runAt[Math.max(0, Math.min(prefix > 0 ? prefix - 1 : 0, runAt.length - 1))], linked);
   };
 }
 
@@ -318,12 +325,12 @@ function inlineRuns(
       offset += text.length;
       continue;
     }
+    const href = hrefFromNode(piece);
     for (let start = 0; start < text.length; ) {
-      const origin = runOf(offset + start);
+      const origin = runOf(offset + start, !!href);
       let end = start + 1;
-      while (end < text.length && runOf(offset + end) === origin) end += 1;
+      while (end < text.length && runOf(offset + end, !!href) === origin) end += 1;
       const original = source[origin];
-      const href = hrefFromNode(piece);
       const keptLink = !!href && original?.href === href;
       runs.push({
         text: text.slice(start, end),

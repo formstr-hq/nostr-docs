@@ -712,6 +712,33 @@ for (const fixture of fixtures) {
       out.includes(body[1]),
     out,
   );
+
+  // Typed or pasted right after a footnote or a link: ordinary text, not one more raised or blue piece.
+  const typedAfter = (content: string, added = "typed") => {
+    const source = `<w:document xmlns:w="${W}"><w:body><w:p>${content}</w:p></w:body></w:document>`;
+    const target = parseDocumentXml(source);
+    const page = ooxmlToRichDocument(target);
+    page.content![0].content!.push({ type: "text", text: added });
+    applyRichDocumentToOoxml(target, page);
+    return serializeDocumentXml(target);
+  };
+  const styled = '<w:r><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:lang w:val="fr-FR"/></w:rPr><w:t>Text</w:t></w:r>';
+  const afterNote = typedAfter(`${styled}${ref("footnote", 1)}`);
+  check(
+    "text added after a footnote is written like the text before it",
+    afterNote.includes(`${ref("footnote", 1)}<w:r><w:rPr><w:lang w:val="fr-FR"/></w:rPr><w:t>typed</w:t></w:r>`),
+    afterNote,
+  );
+  const onlyNote = typedAfter(ref("footnote", 1));
+  check("text added to a paragraph with only a footnote is plain", onlyNote.includes("<w:r><w:t>typed</w:t></w:r>"), onlyNote);
+  const afterLink = typedAfter(
+    `${styled}<w:fldSimple w:instr=" HYPERLINK &quot;https://example.com&quot; "><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>link</w:t></w:r></w:fldSimple>`,
+  );
+  check(
+    "text added after a link doesn't look like one",
+    afterLink.includes('</w:fldSimple><w:r><w:rPr><w:lang w:val="fr-FR"/></w:rPr><w:t>typed</w:t></w:r>'),
+    afterLink,
+  );
 }
 
 {
