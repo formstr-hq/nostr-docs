@@ -130,6 +130,8 @@ export interface WordStyleLook {
   fontFamily?: string;
   fontSizePt: number;
   bold: boolean;
+  /** A weight chosen in Page setup, finer than Word's bold or not. */
+  fontWeight?: number;
   italic: boolean;
   caps: boolean;
   /** "#RRGGBB"; absent for Word's automatic colour. */

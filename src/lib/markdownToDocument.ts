@@ -1,8 +1,8 @@
 import { generateJSON } from "@tiptap/html";
 import type { JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { TextStyle, FontSize, BackgroundColor } from "@tiptap/extension-text-style";
-import { DocumentFontFamily, OoxmlDocAttrs, VerticalAlign } from "../components/editor/extensions/WordFormatting";
+import { TextStyle, BackgroundColor } from "@tiptap/extension-text-style";
+import { DocumentFontFamily, DocumentFontSize, OoxmlDocAttrs, VerticalAlign } from "../components/editor/extensions/WordFormatting";
 import Link from "@tiptap/extension-link";
 import { ParagraphFlowExtension } from "../components/editor/extensions/ParagraphFlow";
 import { Table } from "@tiptap/extension-table";
@@ -42,7 +42,7 @@ const documentExtensions = [
   OoxmlDocAttrs,
   ParagraphFlowExtension,
   DocumentFontFamily,
-  FontSize,
+  DocumentFontSize,
   Link.configure({ openOnClick: false }),
   Table.configure({ resizable: false }),
   TableRow,

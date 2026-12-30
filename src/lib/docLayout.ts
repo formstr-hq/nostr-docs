@@ -171,6 +171,9 @@ function normalizeWordStyles(input: unknown): Record<string, WordStyleLook> | un
       ...(font ? { fontFamily: font } : {}),
       fontSizePt: clamp(Number(raw.fontSizePt), 1, 200, 11),
       bold: raw.bold === true,
+      ...(Number.isFinite(Number(raw.fontWeight)) && raw.fontWeight
+        ? { fontWeight: clamp(Number(raw.fontWeight), 100, 900, 400) }
+        : {}),
       italic: raw.italic === true,
       caps: raw.caps === true,
       ...(color ? { color } : {}),
@@ -579,6 +582,81 @@ export function blockStyleToCss(style: BlockStyle | undefined) {
       ? `${(style.marginBottomPt * 96) / 72}px`
       : undefined,
   };
+}
+
+/* ── Page setup on a page from Word ──────────────────────────────────────
+ * Its paragraphs are drawn from their Word styles' looks (layout.word.styles),
+ * so what the user picks in Page setup goes into those.
+ */
+
+type HeadingKey = "h1" | "h2" | "h3" | "h4";
+
+/** The Page setup row a Word style belongs to: Heading 1 to 4 (Title and Subtitle have none). */
+function headingKeyOf(styleId: string): HeadingKey | null {
+  const level = /^heading([1-4])$/i.exec(styleId.replace(/[\s_-]/g, ""))?.[1];
+  return level ? (`h${level}` as HeadingKey) : null;
+}
+
+const isTitleStyle = (styleId: string) => /^(sub)?title$/i.test(styleId);
+
+const weightOf = (look: WordStyleLook) => look.fontWeight ?? (look.bold ? 700 : 400);
+
+/** The layout as Page setup shows it: headings as the page's Word styles draw them. */
+export function pageSetupLayout(layout: PageLayout): PageLayout {
+  if (!layout.word?.styles) return layout;
+  const styles: DocumentStyles = { ...layout.styles };
+  for (const [id, look] of Object.entries(layout.word.styles)) {
+    const key = headingKeyOf(id);
+    if (!key) continue;
+    styles[key] = {
+      ...styles[key],
+      fontSizePt: look.fontSizePt,
+      fontWeight: weightOf(look),
+      align: look.align ?? "left",
+      textTransform: look.caps ? "uppercase" : "none",
+      ...(look.color ? { color: look.color } : {}),
+    };
+  }
+  return { ...layout, styles };
+}
+
+/**
+ * `next` with every text setting the user changed since `before` carried into
+ * the page's Word style looks. What they left alone stays as Word has it.
+ */
+export function withChangedStyles(before: PageLayout, next: PageLayout): PageLayout {
+  const looks = next.word?.styles;
+  if (!looks) return next;
+  const was = normalizePageLayout(before);
+  const now = normalizePageLayout(next);
+  const fontChanged = now.fontFamily !== was.fontFamily;
+  const lineHeightOf = (layout: PageLayout) => layout.styles?.paragraph?.lineHeight ?? layout.lineHeight;
+  const sizeOf = (layout: PageLayout) => layout.styles?.paragraph?.fontSizePt ?? layout.fontSizePt;
+  const changed: Record<string, WordStyleLook> = {};
+  for (const [id, look] of Object.entries(looks)) {
+    const key = headingKeyOf(id);
+    const heading = !!key || isTitleStyle(id);
+    const own: WordStyleLook = { ...look };
+    // The base font and line height are the whole document's; a body style
+    // with a font of its own (code, say) keeps it.
+    if (fontChanged && (heading || !own.fontFamily || own.fontFamily === was.fontFamily)) delete own.fontFamily;
+    if (lineHeightOf(now) !== lineHeightOf(was)) own.lineHeight = lineHeightOf(now);
+    if (!heading && sizeOf(now) !== sizeOf(was) && own.fontSizePt === sizeOf(was)) own.fontSizePt = sizeOf(now);
+    if (key || !heading) {
+      const a = was.styles?.[key ?? "paragraph"] ?? {};
+      const b = now.styles?.[key ?? "paragraph"] ?? {};
+      if (b.align && b.align !== a.align && (key || (own.align ?? "left") === (a.align ?? "left"))) own.align = b.align;
+      if (b.fontWeight && b.fontWeight !== a.fontWeight && (key || weightOf(own) === (a.fontWeight ?? 400))) {
+        own.fontWeight = b.fontWeight;
+        own.bold = b.fontWeight >= 600;
+      }
+      if (key && b.fontSizePt && b.fontSizePt !== a.fontSizePt) own.fontSizePt = b.fontSizePt;
+      if (b.color && b.color !== a.color) own.color = b.color;
+      if (b.textTransform && b.textTransform !== a.textTransform) own.caps = b.textTransform === "uppercase";
+    }
+    changed[id] = own;
+  }
+  return { ...next, word: { ...next.word!, styles: changed } };
 }
 
 export function layoutEquals(a: PageLayout, b: PageLayout): boolean {

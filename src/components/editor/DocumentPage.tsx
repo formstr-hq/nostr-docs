@@ -106,7 +106,13 @@ function charStyleRules(styles: NonNullable<WordPresentation["charStyles"]>) {
       ...(look.caps !== undefined ? { textTransform: look.caps ? "uppercase" : "none" } : {}),
       ...(look.color ? { color: look.color } : {}),
       ...(look.underline !== undefined || look.strike !== undefined ? { textDecoration: decoration || "none" } : {}),
-      ...(look.verticalAlign ? { verticalAlign: look.verticalAlign, fontSize: "0.67em", lineHeight: 0 } : {}),
+      ...(look.verticalAlign
+        ? {
+            verticalAlign: look.verticalAlign,
+            fontSize: look.fontSizePt ? `${Number((look.fontSizePt * 0.67).toFixed(2))}pt` : "0.67em",
+            lineHeight: 0,
+          }
+        : {}),
     };
   }
   return rules;
@@ -126,7 +132,7 @@ function wordStyleRules(styles: NonNullable<WordPresentation["styles"]>) {
     rules[`&& ${self}`] = {
       ...(look.fontFamily ? { fontFamily: cssFontFamily(look.fontFamily) } : {}),
       fontSize: `${look.fontSizePt}pt`,
-      fontWeight: look.bold ? 700 : 400,
+      fontWeight: look.fontWeight ?? (look.bold ? 700 : 400),
       fontStyle: look.italic ? "italic" : "normal",
       textTransform: look.caps ? "uppercase" : "none",
       color: look.color ?? "inherit",

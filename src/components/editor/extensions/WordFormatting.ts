@@ -1,6 +1,7 @@
 import type { WordCellLook, WordTableLook } from "../../../lib/ooxml/tables";
 import { Extension } from "@tiptap/core";
 import { FontFamily } from "@tiptap/extension-font-family";
+import { FontSize } from "@tiptap/extension-text-style";
 import { cssFontFamily } from "../../../lib/docLayout";
 
 /**
@@ -21,13 +22,19 @@ export const VerticalAlign = Extension.create({
               const value = element.style.verticalAlign;
               return value === "super" || value === "sub" ? value : null;
             },
-            renderHTML: (attributes: { verticalAlign?: string | null }) =>
-              attributes.verticalAlign === "super" || attributes.verticalAlign === "sub"
-                ? {
-                    // Smaller and raised like Word's, without spacing its line.
-                    style: `vertical-align: ${attributes.verticalAlign}; font-size: 0.67em; line-height: 0`,
-                  }
-                : {},
+            renderHTML: (attributes: { verticalAlign?: string | null; fontSize?: string | null }) => {
+              const { verticalAlign, fontSize } = attributes;
+              if (verticalAlign !== "super" && verticalAlign !== "sub") return {};
+              // Smaller and raised like Word's, without spacing its line: two
+              // thirds of the text's own size where it has one (kept beside
+              // it, for the size to be read back from).
+              const own = /^[\d.]+\s*(pt|px)?$/i.test(fontSize ?? "") ? fontSize! : null;
+              const size = own ? `${Number((parseFloat(own) * 0.67).toFixed(2))}${/px|pt/i.exec(own)?.[0] ?? "px"}` : "0.67em";
+              return {
+                style: `vertical-align: ${verticalAlign}; font-size: ${size}; line-height: 0`,
+                ...(own ? { "data-font-size": own } : {}),
+              };
+            },
           },
         },
       },
@@ -193,6 +200,28 @@ export const OoxmlDocAttrs = Extension.create({
             parseHTML: (element: HTMLElement) => element.getAttribute("data-word-style"),
             renderHTML: (attributes: { wordStyle?: string | null }) =>
               attributes.wordStyle ? { "data-word-style": attributes.wordStyle } : {},
+          },
+        },
+      },
+    ];
+  },
+});
+
+/** The text style's size; super- and subscript are drawn smaller than the size they have. */
+export const DocumentFontSize = FontSize.extend({
+  addGlobalAttributes() {
+    return [
+      {
+        types: this.options.types,
+        attributes: {
+          fontSize: {
+            default: null,
+            parseHTML: (element: HTMLElement) =>
+              /^(super|sub)$/.test(element.style.verticalAlign)
+                ? element.getAttribute("data-font-size")
+                : element.style.fontSize || null,
+            renderHTML: (attributes: { fontSize?: string | null }) =>
+              attributes.fontSize ? { style: `font-size: ${attributes.fontSize}` } : {},
           },
         },
       },

@@ -62,8 +62,8 @@ import {
 } from "@tiptap/pm/model";
 import { closeHistory } from "@tiptap/pm/history";
 import StarterKit from "@tiptap/starter-kit";
-import { TextStyle, FontSize, LineHeight, BackgroundColor } from "@tiptap/extension-text-style";
-import { DocumentFontFamily, OoxmlDocAttrs, VerticalAlign } from "./extensions/WordFormatting";
+import { TextStyle, LineHeight, BackgroundColor } from "@tiptap/extension-text-style";
+import { DocumentFontFamily, DocumentFontSize, OoxmlDocAttrs, VerticalAlign } from "./extensions/WordFormatting";
 import TextAlign from "@tiptap/extension-text-align";
 import { Markdown } from "tiptap-markdown";
 import Link from "@tiptap/extension-link";
@@ -214,6 +214,8 @@ import { heuristicTitle } from "../../lib/docSearch";
 import {
   DEFAULT_PAGE_LAYOUT,
   layoutEquals,
+  pageSetupLayout,
+  withChangedStyles,
   type PageLayout,
 } from "../../lib/docLayout";
 import {
@@ -412,6 +414,8 @@ export interface LocalFileSession {
   reveal: () => void;
   forget: () => void;
 }
+
+const now = () => Date.now();
 
 export function DocumentEditorController({
   viewKey,
@@ -721,8 +725,9 @@ export function DocumentEditorController({
     };
   }, []);
 
-  const handleApplyLayout = (next: PageLayout) => {
+  const handleApplyLayout = (changed: PageLayout, before: PageLayout = layout) => {
     setPageSetupOpen(false);
+    const next = withChangedStyles(before, changed);
     if (layoutEquals(next, layout)) return;
     setLayout(next);
   };
@@ -1217,7 +1222,7 @@ Date: ${date} · Mood: ____
       // FontFamily/FontSize back the toolbar's selection pickers; document-wide
       // typography lives in the kind-34579 layout metadata. Inline LineHeight
       // is not exposed but stays registered so older documents round-trip.
-      FontSize,
+      DocumentFontSize,
       LineHeight,
       MarkdownColor,
       // Word highlight/shading and super/subscript, shown on imported text.
@@ -1878,7 +1883,9 @@ Date: ${date} · Mood: ____
       }
     }
     if (editor && tr?.docChanged) editor.view.dispatch(tr);
-    handleApplyLayout(base);
+    // As the dialog showed it, so only what was changed there counts.
+    const shown = pageSetupLayout(layout);
+    if (!layoutEquals(base, shown)) handleApplyLayout(base, shown);
     setPageSetupOpen(false);
   };
 
@@ -2302,6 +2309,7 @@ Date: ${date} · Mood: ____
   const handleSaveRef = useRef<(silent?: boolean) => Promise<boolean>>(
     async () => true,
   );
+  const saveToComputerRef = useRef<() => Promise<unknown>>(async () => {});
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2551,7 +2559,7 @@ Date: ${date} · Mood: ____
       return;
     }
 
-    const uploadId = Math.random().toString(36).slice(2);
+    const uploadId = crypto.randomUUID();
     setUploadQueue((q) => [...q, { id: uploadId, filename: file.name }]);
 
     try {
@@ -2688,7 +2696,7 @@ Date: ${date} · Mood: ____
       viewKey: viewKey ?? undefined,
       editKey: editKey ?? undefined,
       pendingBroadcast: !localOnly,
-      savedAt: Date.now(),
+      savedAt: now(),
       localOnly: localOnly || undefined,
       lastEventCreatedAt: stored.created_at,
     });
@@ -3155,7 +3163,7 @@ Date: ${date} · Mood: ____
       }
       const entry = rememberLocalFile(path);
       dropRecovery(entry.id);
-      navigate(`/file/${entry.id}`, { state: { opened: Date.now() } });
+      navigate(`/file/${entry.id}`, { state: { opened: now() } });
     } catch (err) {
       console.error("Could not save the file:", err);
       setToast({
@@ -3165,7 +3173,6 @@ Date: ${date} · Mood: ____
       });
     }
   };
-  const saveToComputerRef = useRef(handleSaveToComputer);
   saveToComputerRef.current = handleSaveToComputer;
 
   /* ── The Word copy in Documents/Formstr Pages (desktop app) ── */
@@ -3961,7 +3968,7 @@ Date: ${date} · Mood: ____
 
       <PageSetupDialog
         open={pageSetupOpen}
-        layout={sectionLayout(layout, sectionInfo.setups, setupSection)}
+        layout={pageSetupLayout(sectionLayout(layout, sectionInfo.setups, setupSection))}
         sections={{ count: sectionCount, current: setupSection }}
         onClose={() => setPageSetupOpen(false)}
         onSave={handleApplyPageSetup}
