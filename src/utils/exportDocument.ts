@@ -61,6 +61,7 @@ import {
   type BlockStyle,
   type PageLayout,
 } from "../lib/docLayout";
+import { blossomFetch } from "../blossom/request";
 
 /** Downloads the file (a Save dialog in the desktop app). */
 function downloadBlob(blob: Blob, filename: string) {
@@ -364,7 +365,7 @@ async function inlineEncryptedImagesForExport(html: string): Promise<string> {
       }
 
       try {
-        const response = await fetch(src);
+        const response = await blossomFetch(src);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
         const encryptedData = await response.arrayBuffer();
@@ -728,7 +729,7 @@ async function imageBytes(attrs: Record<string, unknown>): Promise<{ data: Uint8
         mime: match[1] ?? mime,
       };
     }
-    const response = await fetch(src);
+    const response = await blossomFetch(src);
     if (!response.ok) return null;
     const bytes = await response.arrayBuffer();
     const key = String(attrs.decryptionKey ?? "");

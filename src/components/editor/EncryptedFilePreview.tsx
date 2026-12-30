@@ -6,6 +6,7 @@ import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import { decryptFile } from "../../utils/fileEncryption";
 import { parseSegmentedNonce } from "../../utils/segmentedFile";
 import { openMediaSession } from "../../utils/mediaStream";
+import { blossomFetch } from "../../blossom/request";
 
 export interface EncryptedFileAttrs {
   src: string;
@@ -111,7 +112,7 @@ export function useDecryptedBlob({ src, decryptionKey, decryptionNonce, mimeType
       if (cancelled) return;
       setStreaming(false);
       try {
-        const res = await fetch(src);
+        const res = await blossomFetch(src);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const encryptedData = await res.arrayBuffer();
         const decrypted = await decryptFile(encryptedData, decryptionKey, decryptionNonce);

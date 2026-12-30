@@ -16,6 +16,7 @@ import { bytesToHex } from "nostr-tools/utils";
 import { signerManager } from "../signer";
 import { hostOf, isPlanRefusal } from "./client";
 import { normalizeServer } from "./servers";
+import { blossomFetch } from "./request";
 
 export type ServerCheckStatus =
   | "accepts"
@@ -99,7 +100,7 @@ interface Answer {
 
 async function preflight(server: string, x: string, auth: string): Promise<Answer> {
   try {
-    const res = await fetch(`${server}/upload`, {
+    const res = await blossomFetch(`${server}/upload`, {
       method: "HEAD",
       headers: {
         Authorization: auth,
@@ -121,7 +122,7 @@ async function testUpload(
   signer: Signer | Uint8Array,
 ): Promise<Answer> {
   try {
-    const res = await fetch(`${server}/upload`, {
+    const res = await blossomFetch(`${server}/upload`, {
       method: "PUT",
       headers: {
         Authorization: await authFor(signer, "upload", x),
@@ -133,7 +134,7 @@ async function testUpload(
     if (res.ok) {
       // Clean up; failing to delete 1 KB of noise is harmless.
       void authFor(signer, "delete", x)
-        .then((auth) => fetch(`${server}/${x}`, { method: "DELETE", headers: { Authorization: auth } }))
+        .then((auth) => blossomFetch(`${server}/${x}`, { method: "DELETE", headers: { Authorization: auth } }))
         .catch(() => {});
     }
     return answer;

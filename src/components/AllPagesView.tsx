@@ -40,7 +40,6 @@ import PagesLogo from "./PagesLogo";
 import UserMenu from "./UserMenu";
 import TrashDialog from "./TrashDialog";
 import ConfirmModal from "./common/ConfirmModal";
-import { deleteEvent } from "../nostr/deleteRequest";
 import { TemplatePickerDialog } from "./TemplatePickerDialog";
 import { clearDraft, loadDraft, saveDraft } from "../lib/draftStore";
 import { normalizePageLayout } from "../lib/docLayout";
@@ -50,7 +49,6 @@ import type { DocumentTemplate } from "../lib/docTemplates";
 import {
   loadTrashedEvents,
   removeLocalEvent,
-  trashLocalEvent,
 } from "../lib/localStore";
 import { useDocumentContext } from "../contexts/DocumentContext";
 import { useSharedPages } from "../contexts/SharedDocsContext";
@@ -191,6 +189,7 @@ export default function AllPagesView() {
     localOnlyAddresses,
     unmarkVisited,
     removeDocument,
+    deleteDocument,
     getDocumentKeys,
   } = useDocumentContext();
   const { sharedDocuments, getKeys } = useSharedPages();
@@ -359,24 +358,15 @@ export default function AllPagesView() {
 
   const handleConfirmDelete = async () => {
     if (!pendingDelete) return;
-    const { address, localOnly, eventIds } = pendingDelete;
+    const { address, localOnly } = pendingDelete;
     setPendingDelete(null);
-    if (!localOnly) {
-      try {
-        await deleteEvent({
-          address,
-          relays,
-          reason: "User requested deletion",
-          eventIds,
-        });
-      } catch (err) {
-        console.error("Failed to publish deletion event:", err);
-        setDeleteError("Failed to delete from relays");
-      }
+    try {
+      await deleteDocument(address, { localOnly });
+    } catch (err) {
+      console.error("Failed to publish deletion event:", err);
+      setDeleteError("Failed to delete from relays");
     }
-    removeDocument(address);
     forgetDeletedPage(address);
-    await trashLocalEvent(address).catch(() => {});
     loadTrashedEvents()
       .then((items) => setTrashCount(items.length))
       .catch(() => {});

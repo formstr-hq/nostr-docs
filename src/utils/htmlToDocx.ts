@@ -18,6 +18,7 @@ import {
   type IRunOptions,
   type ParagraphChild,
 } from "docx";
+import { blossomFetch } from "../blossom/request";
 import { SYSTEM_FONT_FAMILY, type BlockStyle, type PageLayout } from "../lib/docLayout";
 import { wordColor } from "../lib/ooxml/runFormat";
 import { FLOW_HTML, FLOW_RULES, flowFromHtml, paragraphFlow } from "../lib/pageFlow";
@@ -267,7 +268,7 @@ async function imageOf(el: Element, maxWidthPx: number): Promise<ImageRun | null
     // An attachment kept encrypted on a storage server.
     const attr = (name: string) => el.getAttribute(`data-${name}`) ?? "";
     if (!attr("src") || !attr("key") || !attr("nonce") || !attr("mime").startsWith("image/")) return null;
-    const response = await fetch(attr("src"));
+    const response = await blossomFetch(attr("src"));
     if (!response.ok) return null;
     const bytes = await decryptFile(await response.arrayBuffer(), attr("key"), attr("nonce"));
     return await imageRun(bytes, attr("mime"), parseInt(attr("width")) || undefined, maxWidthPx);

@@ -2,6 +2,7 @@ import type { JSONContent } from "@tiptap/core";
 import { generateSecretKey } from "nostr-tools";
 import { bytesToHex, hexToBytes } from "nostr-tools/utils";
 import { sha256Hex } from "../utils/fileEncryption";
+import { blobIsStored } from "./pageBlobs";
 import {
   fetchEncryptedBytes,
   uploadEncryptedMany,
@@ -189,6 +190,11 @@ export async function prepareRichDocumentForStorage(
      */
     requireServers?: () => Promise<string[]>;
     localOnly?: boolean;
+    /**
+     * The same author's previous version of this page. Only its parts are
+     * reused, and only its page key: parts of another author's version are
+     * theirs to delete.
+     */
     previous?: BodyManifest;
     blossomKey?: string;
   },
@@ -221,13 +227,21 @@ export async function prepareRichDocumentForStorage(
   const refs: (BodyChunkRef | null)[] = [];
   const toUpload: { index: number; chunk: Uint8Array; plainHash: string }[] = [];
 
+  const plainHashes = await Promise.all(chunks.map((chunk) => sha256Hex(chunk)));
+  // A part unchanged since the previous version is reused, if its server
+  // still has it: another device of this author may have deleted it.
+  const reusable = await Promise.all(
+    chunks.map(async (chunk, index) => {
+      const ref = previous.get(`${plainHashes[index]}:${chunk.byteLength}`);
+      return ref && (await blobIsStored(ref.src)) ? ref : undefined;
+    }),
+  );
   for (let index = 0; index < chunks.length; index += 1) {
     const chunk = chunks[index];
-    const plainHash = await sha256Hex(chunk);
-    const plainSize = chunk.byteLength;
-    const reusable = previous.get(`${plainHash}:${plainSize}`);
-    if (reusable) {
-      refs.push({ ...reusable, plainHash, plainSize });
+    const plainHash = plainHashes[index];
+    const reused = reusable[index];
+    if (reused) {
+      refs.push({ ...reused, plainHash, plainSize: chunk.byteLength });
     } else {
       refs.push(null);
       toUpload.push({ index, chunk, plainHash });

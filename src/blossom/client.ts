@@ -1,6 +1,7 @@
 import { finalizeEvent } from "nostr-tools";
 import { signerManager } from "../signer";
 import { normalizeServer } from "./servers";
+import { blossomFetch } from "./request";
 
 /**
  * One signed BUD-11 authorization (kind 24242) may list many blob hashes, so a
@@ -100,7 +101,7 @@ async function putBlob(
 ): Promise<string> {
   let res: Response;
   try {
-    res = await fetch(`${server}/upload`, {
+    res = await blossomFetch(`${server}/upload`, {
       method: "PUT",
       headers: { "Content-Type": mimeType, Authorization: authorization },
       body: new Blob([data as unknown as BlobPart]),
@@ -227,29 +228,103 @@ export async function uploadToBlossom(
   );
 }
 
+export interface BlobToDelete {
+  /** sha256 of the stored (encrypted) bytes. */
+  x: string;
+  /** Where it was stored; its server is always asked. */
+  src?: string;
+}
+
+/** The server a blob URL (`<server>/<sha256>[.ext]`) belongs to. */
+function serverOfBlob(src: string): string | null {
+  try {
+    const url = new URL(src);
+    return normalizeServer(url.origin + url.pathname.replace(/\/[^/]*$/, ""));
+  } catch {
+    return null;
+  }
+}
+
+/** Hash list of one signed authorization, in batches the header can carry. */
+function batches<T>(items: T[]): T[][] {
+  const out: T[][] = [];
+  for (let from = 0; from < items.length; from += MAX_AUTH_HASHES) {
+    out.push(items.slice(from, from + MAX_AUTH_HASHES));
+  }
+  return out;
+}
+
+/** DELETE one blob; true when it is gone (404/410 count as gone). */
+async function deleteOne(server: string, x: string, authorization: string): Promise<number | undefined> {
+  try {
+    const res = await blossomFetch(`${server}/${x}`, {
+      method: "DELETE",
+      headers: { Authorization: authorization },
+    });
+    await res.body?.cancel().catch(() => {});
+    return res.ok || res.status === 404 || res.status === 410 ? 200 : res.status;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Delete a blob from all blossom servers (BUD-04). Best-effort — errors are
- * collected but don't throw so a partial success still removes the node.
+ * Delete blobs (BUD-02 DELETE). Each blob is deleted from the server its URL
+ * points at, and from `servers` too when given. A server only lets the key
+ * that uploaded a blob delete it, so deletes are signed as the upload was:
+ * with `authSecret` (the page's own key) when given, and with the user's
+ * account on servers that only took the upload from the account. One signed
+ * authorization covers each server's batch.
+ *
+ * Returns the hashes that are still stored somewhere (a server refused or
+ * couldn't be reached), so the caller can try again later.
  */
-export async function deleteFromBlossom(
-  servers: string[],
-  sha256: string,
-): Promise<void> {
-  if (!servers.length || !sha256) return;
+export async function deleteManyFromBlossom(
+  blobs: BlobToDelete[],
+  options: { servers?: string[]; authSecret?: Uint8Array } = {},
+): Promise<string[]> {
+  const byServer = new Map<string, Set<string>>();
+  const extra = (options.servers ?? [])
+    .map((s) => normalizeServer(s))
+    .filter((s): s is string => !!s);
+  for (const blob of blobs) {
+    if (!/^[0-9a-f]{64}$/i.test(blob.x)) continue;
+    const home = blob.src ? serverOfBlob(blob.src) : null;
+    for (const server of new Set([...(home ? [home] : []), ...extra])) {
+      if (!byServer.has(server)) byServer.set(server, new Set());
+      byServer.get(server)!.add(blob.x);
+    }
+  }
 
-  const authorization = await buildAuthHeader(sha256, "delete", undefined, 300);
-
-  await Promise.allSettled(
-    servers.map(async (server) => {
-      const base = server.replace(/\/$/, "");
-      const res = await fetch(`${base}/${sha256}`, {
-        method: "DELETE",
-        headers: { Authorization: authorization },
-      });
-      if (!res.ok && res.status !== 404) {
-        const text = await res.text().catch(() => res.statusText);
-        throw new Error(`${server}: HTTP ${res.status} — ${text}`);
+  const remaining = new Set<string>();
+  for (const [server, hashSet] of byServer) {
+    for (const hashes of batches([...hashSet])) {
+      let asAccount = !options.authSecret || needsAccount.has(server);
+      let refused: string[] = [];
+      try {
+        const auth = await buildAuthHeader(hashes, "delete", asAccount ? undefined : options.authSecret, 300);
+        const statuses = await Promise.all(hashes.map((x) => deleteOne(server, x, auth)));
+        refused = hashes.filter((_, i) => statuses[i] !== 200);
+        // Refused for the page key: the upload may have come from the account.
+        const keyRefused = hashes.filter((_, i) => ACCOUNT_STATUSES.has(statuses[i] ?? 0));
+        if (!asAccount && keyRefused.length > 0) {
+          asAccount = true;
+          const accountAuth = await buildAuthHeader(keyRefused, "delete", undefined, 300);
+          const retried = await Promise.all(keyRefused.map((x) => deleteOne(server, x, accountAuth)));
+          const stillRefused = new Set(keyRefused.filter((_, i) => retried[i] !== 200));
+          refused = refused.filter((x) => !keyRefused.includes(x) || stillRefused.has(x));
+        }
+      } catch {
+        // No signer (signed out) or signing was declined: keep them for later.
+        refused = hashes;
       }
-    }),
-  );
+      refused.forEach((x) => remaining.add(x));
+    }
+  }
+  return [...remaining];
+}
+
+/** Delete one blob, signed with the user's account (attachments). */
+export async function deleteFromBlossom(servers: string[], sha256: string): Promise<void> {
+  await deleteManyFromBlossom([{ x: sha256 }], { servers });
 }
