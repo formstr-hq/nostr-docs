@@ -308,9 +308,14 @@ fn open_storage(app: &AppHandle) -> std::result::Result<Storage, Box<dyn std::er
     std::fs::create_dir_all(&dir)?;
     let secrets_file = dir.join("secrets.bin");
     let key = keyvault::storage_key(&dir, &secrets_file)?;
+    let kv = store::JsonStore::open(dir.join("kv.json"), None);
+    let secrets = store::JsonStore::open(secrets_file, Some(key));
+    if let Err(error) = store::take_old_secret(&dir, &kv, &secrets) {
+        log::error!("The key of an earlier version could not be moved: {error}");
+    }
     Ok(Storage {
-        kv: store::JsonStore::open(dir.join("kv.json"), None),
-        secrets: store::JsonStore::open(secrets_file, Some(key)),
+        kv,
+        secrets,
         docs: docs::DocStore::new(dir.join("docs")),
         relay: relay::RelayStore::open_or_reset(&dir.join("relay.db")),
     })

@@ -93,6 +93,28 @@ fn encrypt(cipher: &XChaCha20Poly1305, plain: &[u8]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
+const NSEC: &str = "formstr:nsec";
+
+/// The first desktop versions kept the secret key unencrypted, in `secure-store.json`. Moves it to the
+/// encrypted file, where the page finds it, and deletes the old file only once the key is safely there.
+pub fn take_old_secret(dir: &Path, kv: &JsonStore, secrets: &JsonStore) -> io::Result<()> {
+    let old = dir.join("secure-store.json");
+    let Ok(bytes) = fs::read(&old) else { return Ok(()) };
+    let Ok(map) = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes) else { return Ok(()) };
+    if let Some(nsec) = map.get(NSEC).and_then(|value| value.as_str()).filter(|nsec| !nsec.is_empty()) {
+        let stored = secrets.map.lock().unwrap().get(NSEC).cloned();
+        match stored {
+            Some(stored) if stored == nsec => {}
+            // Another key is there already: neither may be lost.
+            Some(_) => return Ok(()),
+            None => secrets.apply(BTreeMap::from([(NSEC.to_string(), nsec.to_string())]), vec![])?,
+        }
+        // What tells the page there is a key to take over.
+        kv.apply(BTreeMap::from([("formstr:nsec-stored".to_string(), "1".to_string())]), vec![])?;
+    }
+    fs::remove_file(old)
+}
+
 pub fn set_aside(path: &Path) {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -138,6 +160,34 @@ mod tests {
         let again = JsonStore::open(path, None);
         assert_eq!(again.get("a"), None);
         assert_eq!(again.get("b").as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn the_key_of_the_first_versions_moves_to_the_encrypted_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("secure-store.json");
+        let open = || {
+            let kv = JsonStore::open(dir.path().join("kv.json"), None);
+            (kv, JsonStore::open(dir.path().join("secrets.bin"), Some([7u8; 32])))
+        };
+        fs::write(&old, br#"{"formstr:nsec":"nsec1old"}"#).unwrap();
+        let (kv, secrets) = open();
+        take_old_secret(dir.path(), &kv, &secrets).unwrap();
+        assert!(!old.exists());
+        let (kv, secrets) = open();
+        assert_eq!(secrets.get(NSEC).as_deref(), Some("nsec1old"));
+        assert_eq!(kv.get("formstr:nsec-stored").as_deref(), Some("1"));
+
+        // A different key already there: the old file stays, and so does the key.
+        fs::write(&old, br#"{"formstr:nsec":"nsec1other"}"#).unwrap();
+        take_old_secret(dir.path(), &kv, &secrets).unwrap();
+        assert!(old.exists());
+        assert_eq!(secrets.get(NSEC).as_deref(), Some("nsec1old"));
+
+        // Nothing in it: just an empty file to clear away.
+        fs::write(&old, b"{}").unwrap();
+        take_old_secret(dir.path(), &kv, &secrets).unwrap();
+        assert!(!old.exists());
     }
 
     #[test]

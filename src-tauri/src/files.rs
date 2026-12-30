@@ -95,6 +95,22 @@ fn stat_of(meta: &fs::Metadata) -> Stat {
     Stat { size: meta.len(), modified }
 }
 
+/// Creates the temporary file that will replace `target`, with the target's own permissions: a save doesn't
+/// make a private file readable by others. (Windows keeps access rights by folder; nothing to copy there.)
+#[cfg(unix)]
+fn create_like(temp: &Path, target: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(meta) = fs::metadata(target) else { return File::create(temp) };
+    let file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(temp)?;
+    file.set_permissions(meta.permissions())?;
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn create_like(temp: &Path, _target: &Path) -> std::io::Result<File> {
+    File::create(temp)
+}
+
 impl Files {
     /// Loads the paths approved in earlier runs, and remembers new ones in the same file.
     pub fn remember_in(&self, file: PathBuf) {
@@ -201,7 +217,7 @@ impl Files {
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed) + 1;
         // Its own temporary file per write: two saves to one file never write into each other.
         let temp = target.with_file_name(format!(".{name}.{}.{handle}.formstr-saving", std::process::id()));
-        let file = File::create(&temp).map_err(|e| e.to_string())?;
+        let file = create_like(&temp, &target).map_err(|e| e.to_string())?;
         self.writers.lock().unwrap().insert(handle, Writer { file, temp, target });
         Ok(handle)
     }
@@ -339,6 +355,26 @@ mod tests {
         assert!(files.end_write(handle, false).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"a,b\n1,2\n");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_the_files_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("private.md");
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let files = Files::default();
+        files.approve_save_target(&target);
+        for mode in [0o600, 0o640, 0o755] {
+            fs::set_permissions(&target, fs::Permissions::from_mode(mode)).unwrap();
+            let handle = files.begin_write(target.to_str().unwrap()).unwrap();
+            files.write_chunk(handle, b"new").unwrap();
+            files.end_write(handle, true).unwrap();
+            assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, mode);
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"new");
     }
 
     #[test]
