@@ -1,13 +1,12 @@
 # Desktop app installers for every OS. Linux (x64, arm64) and Windows (NSIS) are built in Docker with the same
 # image as `npm run desktop:docker:*`; the Windows MSI and macOS need their own OS. Builds are unsigned.
+# Not on pull requests: start it by hand from the Actions tab ("Run workflow") for a branch that needs installers.
 name: Desktop app
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["src/**", "src-tauri/**", "docker/**", "package.json", "package-lock.json", ".github/workflows/desktop.yml"]
-  pull_request:
     paths: ["src/**", "src-tauri/**", "docker/**", "package.json", "package-lock.json", ".github/workflows/desktop.yml"]
 
 concurrency:
