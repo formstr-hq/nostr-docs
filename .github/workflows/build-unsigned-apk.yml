@@ -50,7 +50,7 @@ jobs:
             exit 1
           fi
           version="${major}.${minor}.${patch}"
-          version_code=$((major * 10000 + minor * 100 + patch))
+          version_code=$((major * 1000000 + minor * 10000 + patch))
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
           echo "Building $version (versionCode $version_code)"
