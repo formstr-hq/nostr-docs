@@ -2,9 +2,9 @@ name: Build Unsigned APK
 run-name: Build ${{ inputs.version }}
 
 # Manual dispatch from the Formstr Deployer (or GitHub Actions): builds an
-# unsigned release APK + AAB for the supplied x.y.z version and uploads them
-# as the `unsigned-apk` artifact. The deployer signs both assets with the app
-# vault keystore and attaches them to a GitHub release.
+# unsigned release APK + AAB for the supplied x.y.z version, uploads them as
+# the `unsigned-apk` artifact, and publishes an unsigned GitHub pre-release
+# (tag v<x.y.z>) for the deployer to sign and promote to stable.
 on:
   workflow_dispatch:
     inputs:
@@ -14,7 +14,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: unsigned-apk-${{ github.ref }}
@@ -50,7 +50,7 @@ jobs:
             exit 1
           fi
           version="${major}.${minor}.${patch}"
-          version_code=$((major * 10000 + minor * 100 + patch))
+          version_code=$((major * 1000000 + minor * 10000 + patch))
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
           echo "Building $version (versionCode $version_code)"
@@ -107,8 +107,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build-artifact
-          cp android/app/build/outputs/apk/release/app-release*.apk build-artifact/
-          cp android/app/build/outputs/bundle/release/app-release*.aab build-artifact/
+          cp android/app/build/outputs/apk/release/app-release*.apk \
+            "build-artifact/nostr-docs-v${VERSION}.apk"
+          cp android/app/build/outputs/bundle/release/app-release*.aab \
+            "build-artifact/nostr-docs-v${VERSION}.aab"
           printf '{"version":"%s","versionCode":%s}\n' "$VERSION" "$VERSION_CODE" > build-artifact/build-info.json
 
       - name: Upload unsigned APK/AAB
@@ -118,3 +120,26 @@ jobs:
           path: build-artifact/
           if-no-files-found: error
           retention-days: 90
+
+      - name: Publish unsigned pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          notes="Unsigned Android release build of Formstr Pages ${VERSION}."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            prerelease=$(gh release view "$tag" --json isPrerelease -q .isPrerelease)
+            if [ "$prerelease" != "true" ]; then
+              echo "::error::release $tag already exists and is stable; refusing to overwrite it"
+              exit 1
+            fi
+            gh release upload "$tag" "build-artifact/nostr-docs-v${VERSION}.apk" "build-artifact/nostr-docs-v${VERSION}.aab" --clobber
+          else
+            gh release create "$tag" "build-artifact/nostr-docs-v${VERSION}.apk" "build-artifact/nostr-docs-v${VERSION}.aab" \
+              --target "${{ github.sha }}" \
+              --title "Formstr Pages ${VERSION}" \
+              --notes "$notes" \
+              --prerelease
+          fi
