@@ -128,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="v${VERSION}"
-          notes="Unsigned Android release build of Formstr Pages ${VERSION}. Signing and promotion are done by the Formstr Deployer; this build is not signed yet."
+          notes="Unsigned Android release build of Formstr Pages ${VERSION}."
           if gh release view "$tag" >/dev/null 2>&1; then
             prerelease=$(gh release view "$tag" --json isPrerelease -q .isPrerelease)
             if [ "$prerelease" != "true" ]; then
