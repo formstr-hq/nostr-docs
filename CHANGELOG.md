@@ -1,3 +1,12 @@
+# Unreleased
+- A complete desktop app for Windows, macOS and Linux: everything it stores is in its own encrypted files, not the browser's
+- Desktop: open Word, Markdown and text files on your computer and save back to them; untouched parts of a Word file stay exactly as they were
+- Desktop: files you open show among your pages, marked "On this computer"
+- Desktop: "Keep a copy in my account" keeps an opened file backed up as an encrypted page in your account, with its sync state shown on the file, for one file or all of them
+- Desktop: every page keeps a Word copy in Documents/Formstr Pages
+- Word export keeps the formatting of paragraphs you didn't edit, pictures you add, links, underline, alignment and code
+- Paragraphs with links in Word files can now be edited
+
 # 1.1.0
 - Real documents: switch any page to a page view with paper-sized sheets, page setup (size, orientation, margins, text styles), page breaks and an Add page button. Notes stay a continuous canvas, and page view fits phone screens
 - Templates to start from: résumé, letterhead, cover letter, invoice, project brief, meeting notes, daily and weekly planners, journal and journal index

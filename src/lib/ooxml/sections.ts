@@ -282,8 +282,9 @@ export function pageSetupToLayout(
 
 /**
  * Write page size, orientation and margins from PageLayout back into the final
- * `w:sectPr` before export. Header/footer text is preserved from the original
- * parts; editing those slots is a later adapter slice.
+ * `w:sectPr` before export. Only what was changed in the app is written: the
+ * layout rounds measurements and knows a few paper sizes, so writing the rest
+ * back would alter it (a custom page size would become A4).
  */
 export function applyLayoutToSection(
   parsed: OoxmlDocument,
@@ -294,29 +295,41 @@ export function applyLayoutToSection(
   const sectPr = doc.documentElement;
   if (!sectPr) return;
 
-  let pgSz = firstElement(sectPr, "pgSz");
-  if (!pgSz) {
-    pgSz = doc.createElementNS(W_NS, "w:pgSz");
-    sectPr.appendChild(pgSz);
+  const original = sectionFromElement(sectPr);
+  const shown = pageSetupToLayout({ section: original, headers: [], footers: [] }, layout);
+  let changed = false;
+
+  if (
+    !original.widthTwips ||
+    !original.heightTwips ||
+    shown.pageSize !== layout.pageSize ||
+    shown.orientation !== layout.orientation
+  ) {
+    changed = true;
+    let pgSz = firstElement(sectPr, "pgSz");
+    if (!pgSz) {
+      pgSz = doc.createElementNS(W_NS, "w:pgSz");
+      sectPr.appendChild(pgSz);
+    }
+    const page = PAGE_SIZES[layout.pageSize] ?? PAGE_SIZES.A4;
+    const landscape = layout.orientation === "landscape";
+    setWAttr(pgSz, "w", String(Math.round((landscape ? page.heightIn : page.widthIn) * 1440)));
+    setWAttr(pgSz, "h", String(Math.round((landscape ? page.widthIn : page.heightIn) * 1440)));
+    setWAttr(pgSz, "orient", layout.orientation);
   }
-  const page = PAGE_SIZES[layout.pageSize] ?? PAGE_SIZES.A4;
-  const widthIn =
-    layout.orientation === "landscape" ? page.heightIn : page.widthIn;
-  const heightIn =
-    layout.orientation === "landscape" ? page.widthIn : page.heightIn;
-  setWAttr(pgSz, "w", String(Math.round(widthIn * 1440)));
-  setWAttr(pgSz, "h", String(Math.round(heightIn * 1440)));
-  setWAttr(pgSz, "orient", layout.orientation);
 
   let pgMar = firstElement(sectPr, "pgMar");
-  if (!pgMar) {
-    pgMar = doc.createElementNS(W_NS, "w:pgMar");
-    sectPr.appendChild(pgMar);
+  for (const side of ["top", "right", "bottom", "left"] as const) {
+    const known = original.margins?.[`${side}Twips`] !== undefined;
+    if (known && shown.margins[side] === layout.margins[side]) continue;
+    changed = true;
+    if (!pgMar) {
+      pgMar = doc.createElementNS(W_NS, "w:pgMar");
+      sectPr.appendChild(pgMar);
+    }
+    setWAttr(pgMar, side, String(Math.round(layout.margins[side] * 1440)));
   }
-  setWAttr(pgMar, "top", String(Math.round(layout.margins.top * 1440)));
-  setWAttr(pgMar, "right", String(Math.round(layout.margins.right * 1440)));
-  setWAttr(pgMar, "bottom", String(Math.round(layout.margins.bottom * 1440)));
-  setWAttr(pgMar, "left", String(Math.round(layout.margins.left * 1440)));
 
+  if (!changed) return;
   parsed.sectPrXml = serializeXml(sectPr);
 }

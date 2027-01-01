@@ -35,3 +35,6 @@ test-results
 playwright-report
 blob-report
 playwright/.cache
+
+# Desktop installers built by scripts/desktop-docker.mjs
+/release

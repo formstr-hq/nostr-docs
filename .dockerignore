@@ -1,0 +1,17 @@
+**/node_modules
+dist
+dist-ssr
+dist-spike
+release
+src-tauri/target
+src-tauri/gen/schemas
+android
+ios
+.git
+.claude
+.vercel
+.vscode
+.idea
+*.log
+.env
+.env.*

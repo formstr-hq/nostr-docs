@@ -1,14 +1,27 @@
-import { createContext, useContext, type ReactNode } from "react";
-import { Node, mergeAttributes, type JSONContent } from "@tiptap/core";
+import { createContext, useContext, useLayoutEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Node, mergeAttributes } from "@tiptap/core";
 import {
   NodeViewContent,
   NodeViewWrapper,
   ReactNodeViewRenderer,
+  useEditorState,
   type NodeViewProps,
 } from "@tiptap/react";
+import { NodeRange } from "@tiptap/pm/model";
+import { Plugin, TextSelection, type EditorState } from "@tiptap/pm/state";
 import { DocumentPage } from "../DocumentPage";
-import type { PageLayout } from "../../../lib/docLayout";
+import { HeaderFooterBand } from "../HeaderFooterBand";
+import { fixedPageMargins, wordBandPlace, type PageLayout } from "../../../lib/docLayout";
 import { pageSections, sectionLayout } from "../../../lib/sections";
+import {
+  gapSlot,
+  repaginate,
+  resizePageGaps,
+  sheetGapCounts,
+  sheetGaps,
+  type PlacedGap,
+} from "./Pagination";
 
 type PageCanvasState = {
   layout: PageLayout;
@@ -30,36 +43,111 @@ export function PageCanvasProvider({
 }
 
 /**
- * This page's position: page and section numbers, whether it starts its
- * section, and its section's settings chain (for the page setup).
+ * This sheet's position: the numbers of the pages it runs over (a sheet's
+ * text can fill several, see ./Pagination), its section and whether it starts
+ * it, its section's settings chain (for the page setup) and its page gaps.
  */
-function pagePlacement({ editor, getPos }: NodeViewProps) {
+function pagePlacement(state: EditorState, pos: number | undefined) {
   const starts: unknown[] = [];
   let index = 0;
-  let pos: number | undefined;
-  try {
-    const value = getPos();
-    pos = typeof value === "number" ? value : undefined;
-  } catch {
-    pos = undefined;
-  }
-  editor.state.doc.forEach((child, offset) => {
+  state.doc.forEach((child, offset) => {
     if (child.type.name !== "page") return;
     if (pos !== undefined && offset < pos) index += 1;
     starts.push(child.attrs.section ?? null);
   });
-  const { pages, setups, sectionPageCounts } = pageSections(starts.length > 0 ? starts : [null]);
-  const page = pages[Math.min(index, pages.length - 1)];
+  // Every page each sheet runs over, in order: only a sheet's first can start a section.
+  const gapCounts = sheetGapCounts(state);
+  const pageStarts: unknown[] = [];
+  let first = 0;
+  (starts.length > 0 ? starts : [null]).forEach((start, sheet) => {
+    if (sheet < index) first += 1 + (gapCounts[sheet] ?? 0);
+    pageStarts.push(start);
+    for (let extra = 0; extra < (gapCounts[sheet] ?? 0); extra += 1) pageStarts.push(null);
+  });
+  const { pages, setups, sectionPageCounts } = pageSections(pageStarts);
+  const page = pages[Math.min(first, pages.length - 1)];
+  const gaps = sheetGaps(state, index);
   return {
     ...page,
+    lastPageIndex: page.pageIndex + gaps.length,
     setups,
     sectionPageCount: sectionPageCounts[page.sectionIndex],
+    gaps,
   };
+}
+
+function nodePos(getPos: NodeViewProps["getPos"]): number | undefined {
+  try {
+    const value = getPos();
+    return typeof value === "number" ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The footer ending one page and the header starting the next, drawn in their page gap. */
+function PageGapBands({
+  props,
+  gap,
+  layout,
+  pageIndex,
+  sectionIndex,
+  firstInSection,
+  sectionPageCount,
+}: {
+  props: NodeViewProps;
+  gap: PlacedGap;
+  layout: PageLayout;
+  pageIndex: number;
+  sectionIndex: number;
+  firstInSection: boolean;
+  sectionPageCount: number;
+}) {
+  const slot = gapSlot(props.editor.view, gap.key, gap.kind);
+  const marginSx = fixedPageMargins(layout);
+  const shared = { sectionIndex, sectionPageCount, marginSx, word: !!layout.word };
+  return (
+    <>
+      {createPortal(
+        <HeaderFooterBand
+          band="footer"
+          pageIndex={pageIndex}
+          firstInSection={firstInSection}
+          wordPlace={wordBandPlace(layout, "footer")}
+          {...shared}
+        />,
+        slot.foot,
+      )}
+      {createPortal(
+        <HeaderFooterBand
+          band="header"
+          pageIndex={pageIndex + 1}
+          firstInSection={false}
+          wordPlace={wordBandPlace(layout, "header")}
+          {...shared}
+        />,
+        slot.head,
+      )}
+    </>
+  );
 }
 
 function PageNodeView(props: NodeViewProps) {
   const canvas = useContext(PageCanvasContext);
-  const placement = pagePlacement(props);
+  const placement = useEditorState({
+    editor: props.editor,
+    selector: ({ editor }) => pagePlacement(editor.state, nodePos(props.getPos)),
+  });
+  const view = props.editor.view;
+  const fixed = canvas?.layout.canvasType === "page" && canvas.viewMode === "fixed";
+  // A new page size or view mode changes where pages break; drawn bands
+  // change how tall the gaps must be.
+  useLayoutEffect(() => {
+    repaginate(view);
+  }, [view, fixed, canvas?.layout]);
+  useLayoutEffect(() => {
+    resizePageGaps(view);
+  });
   if (!canvas || canvas.layout.canvasType !== "page") {
     return (
       <NodeViewWrapper className="page-section">
@@ -67,18 +155,33 @@ function PageNodeView(props: NodeViewProps) {
       </NodeViewWrapper>
     );
   }
+  const layout = sectionLayout(canvas.layout, placement.setups, placement.sectionIndex);
   return (
     <NodeViewWrapper className="page-section">
       <DocumentPage
-        layout={sectionLayout(canvas.layout, placement.setups, placement.sectionIndex)}
+        layout={layout}
         viewMode={canvas.viewMode}
         pageIndex={placement.pageIndex}
+        lastPageIndex={fixed ? placement.lastPageIndex : placement.pageIndex}
         sectionIndex={placement.sectionIndex}
         firstInSection={placement.firstInSection}
         sectionPageCount={placement.sectionPageCount}
       >
         <NodeViewContent />
       </DocumentPage>
+      {fixed &&
+        placement.gaps.map((gap, index) => (
+          <PageGapBands
+            key={`${gap.key}:${gap.kind}`}
+            props={props}
+            gap={gap}
+            layout={layout}
+            pageIndex={placement.pageIndex + index}
+            sectionIndex={placement.sectionIndex}
+            firstInSection={placement.firstInSection && index === 0}
+            sectionPageCount={placement.sectionPageCount}
+          />
+        ))}
     </NodeViewWrapper>
   );
 }
@@ -111,6 +214,8 @@ export const Page = Node.create({
         renderHTML: (attributes: { section?: unknown }) =>
           attributes.section ? { "data-section": JSON.stringify(attributes.section) } : {},
       },
+      /** The Word page break this sheet starts after, written back unchanged. */
+      breakXml: { default: null, rendered: false },
     };
   },
 
@@ -136,6 +241,31 @@ export const Page = Node.create({
       stopEvent: ({ event }) =>
         !!(event.target as Element | null)?.closest?.("[data-header-footer]"),
     });
+  },
+
+  addProseMirrorPlugins() {
+    const { type } = this;
+    return [
+      new Plugin({
+        // Deleting everything (select all) takes the sheets away with the
+        // text. A page stays a page: what is left goes back on a sheet.
+        appendTransaction(transactions, before, state) {
+          if (!transactions.some((tr) => tr.docChanged)) return null;
+          // Content set by the app (the Notes canvas has no sheets) and edits
+          // from other people, whose own editor puts the sheet back.
+          if (transactions.some((tr) => tr.getMeta("preventUpdate") !== undefined || tr.getMeta("y-sync$"))) return null;
+          const first = before.doc.children.find((node) => node.type === type);
+          if (!first || state.doc.children.some((node) => node.type === type)) return null;
+          const { doc } = state;
+          const tr = state.tr.wrap(new NodeRange(doc.resolve(0), doc.resolve(doc.content.size), 0), [
+            { type, attrs: { section: first.attrs.section } },
+          ]);
+          // The caret on the sheet: "everything" is no place to type in.
+          if (!(state.selection instanceof TextSelection)) tr.setSelection(TextSelection.atStart(tr.doc));
+          return tr;
+        },
+      }),
+    ];
   },
 
   addStorage() {
@@ -172,61 +302,3 @@ export const Page = Node.create({
     };
   },
 });
-
-export function isPageNode(node: { type?: string }): boolean {
-  return node.type === "page";
-}
-
-/** Split canonical top-level blocks into page containers at page breaks. */
-export function wrapInPages(doc: JSONContent): JSONContent {
-  const content = doc.content ?? [];
-  if (content.some((node) => isPageNode(node))) return doc;
-
-  const pages: JSONContent[] = [];
-  let current: JSONContent[] = [];
-  // A section break's settings move onto the sheet that starts the section.
-  let section: unknown = null;
-  const flush = () => {
-    pages.push({
-      type: "page",
-      ...(section ? { attrs: { section } } : {}),
-      content:
-        current.length > 0
-          ? current
-          : [{ type: "paragraph" }],
-    });
-    current = [];
-  };
-
-  for (const node of content) {
-    if (node.type === "pageBreak") {
-      flush();
-      section = node.attrs?.section ?? null;
-    } else {
-      current.push(node);
-    }
-  }
-  flush();
-
-  return { ...doc, content: pages };
-}
-
-/** Flatten page containers back into the canonical block sequence. */
-export function unwrapPages(doc: JSONContent): JSONContent {
-  const content = doc.content ?? [];
-  if (!content.some((node) => isPageNode(node))) return doc;
-
-  const next: JSONContent[] = [];
-  content.forEach((node, index) => {
-    if (!isPageNode(node)) {
-      next.push(node);
-      return;
-    }
-    if (index > 0) {
-      const section = node.attrs?.section;
-      next.push(section ? { type: "pageBreak", attrs: { section } } : { type: "pageBreak" });
-    }
-    next.push(...(node.content ?? []));
-  });
-  return { ...doc, content: next };
-}

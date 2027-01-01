@@ -158,22 +158,30 @@ export function bandsFromEditorDoc(doc: ProseMirrorNode): SectionBands {
   return Array.from(sections, (entry) => entry ?? { header: {}, footer: {} });
 }
 
-/** Section settings of each page sheet (null = continues the section). */
-export function pageSectionStarts(doc: ProseMirrorNode): (unknown | null)[] {
+/**
+ * Section settings of each page (null = continues the section). A sheet whose
+ * text runs over several pages (`extraPages[sheet]`, see Pagination) adds a
+ * page per extra one, each continuing the section.
+ */
+export function pageSectionStarts(doc: ProseMirrorNode, extraPages: number[] = []): (unknown | null)[] {
   const starts: (unknown | null)[] = [];
+  let sheet = 0;
   doc.forEach((child) => {
-    if (child.type.name === "page") starts.push(child.attrs.section ?? null);
+    if (child.type.name !== "page") return;
+    starts.push(child.attrs.section ?? null);
+    for (let extra = extraPages[sheet] ?? 0; extra > 0; extra -= 1) starts.push(null);
+    sheet += 1;
   });
   return starts.length > 0 ? starts : [null];
 }
 
-/** Number of page sheets (1 when the doc is not split into pages). */
-export function pageCountOf(doc: ProseMirrorNode): number {
+/** Number of pages (1 when the doc is not split into pages). */
+export function pageCountOf(doc: ProseMirrorNode, extraPages: number[] = []): number {
   let pages = 0;
   doc.forEach((child) => {
     if (child.type.name === "page") pages += 1;
   });
-  return Math.max(1, pages);
+  return Math.max(1, pages + extraPages.reduce((sum, extra) => sum + extra, 0));
 }
 
 /** Child nodes for band content (a band doc), in this schema. */

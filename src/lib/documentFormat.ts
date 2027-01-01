@@ -1,5 +1,6 @@
 import type { JSONContent } from "@tiptap/core";
 import type { EncryptedBlobRef } from "./encryptedBlob";
+import { HORIZONTAL_LINE, isHorizontalLine } from "./ooxml/rule";
 
 /**
  * Versioned envelope for the rich document body stored in KIND_RICH_DOCUMENT.
@@ -209,7 +210,13 @@ function textStyleCss(attrs: Record<string, unknown> | undefined): string {
   const color = safe(attrs?.color);
   const fontFamily = safe(attrs?.fontFamily);
   const fontSize = safe(attrs?.fontSize);
+  const background = safe(attrs?.backgroundColor);
+  const verticalAlign = safe(attrs?.verticalAlign);
   if (color) declarations.push(`color: ${color}`);
+  if (background) declarations.push(`background-color: ${background}`);
+  if (verticalAlign === "super" || verticalAlign === "sub") {
+    declarations.push(`vertical-align: ${verticalAlign}`, "font-size: 0.67em");
+  }
   if (fontFamily) declarations.push(`font-family: ${fontFamily}`);
   if (fontSize) declarations.push(`font-size: ${fontSize}`);
   return declarations.join("; ");
@@ -225,6 +232,9 @@ function inlineToMarkdown(node: JSONContent): string {
           break;
         case "italic":
           text = `*${text}*`;
+          break;
+        case "underline":
+          text = `<u>${text}</u>`;
           break;
         case "strike":
           text = `~~${text}~~`;
@@ -247,6 +257,12 @@ function inlineToMarkdown(node: JSONContent): string {
     return text;
   }
   if (node.type === "hardBreak") return "  \n";
+  if (node.type === "ooxmlInline") {
+    if (node.attrs?.kind === "pageBreak" || node.attrs?.kind === "columnBreak") return "  \n";
+    // A note number: digits or roman numerals only, never markup.
+    const mark = String(node.attrs?.mark ?? "").replace(/[^0-9a-z]/gi, "");
+    return mark ? `<sup>${mark}</sup>` : "";
+  }
   return (node.content ?? []).map(inlineToMarkdown).join("");
 }
 
@@ -301,6 +317,9 @@ function blockToMarkdown(node: JSONContent, depth = 0): string {
     case "pageBreak":
       return '<div data-page-break="true"></div>';
     case "ooxmlBlock": {
+      if (node.attrs?.label === HORIZONTAL_LINE || isHorizontalLine(String(node.attrs?.xml ?? ""))) {
+        return "---";
+      }
       const label = String(node.attrs?.label ?? "Word content").replace(
         /"/g,
         "&quot;",

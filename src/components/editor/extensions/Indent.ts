@@ -96,10 +96,12 @@ export const Indent = Extension.create({
       Tab: ({ editor }) => {
         // Let list items handle Tab themselves
         if (editor.isActive("listItem")) return false;
+        // In a table, Tab goes to the next cell (the table's own shortcut).
+        if (editor.isActive("table")) return false;
         return editor.commands.indent();
       },
       "Shift-Tab": ({ editor }) => {
-        if (editor.isActive("listItem")) return false;
+        if (editor.isActive("listItem") || editor.isActive("table")) return false;
         return editor.commands.outdent();
       },
     };

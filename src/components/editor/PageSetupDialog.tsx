@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Box,
   Button,
@@ -22,6 +22,7 @@ import {
   MIN_MARGIN_IN,
   DEFAULT_PAGE_LAYOUT,
   PAGE_SIZES,
+  layoutEquals,
   normalizePageLayout,
   type BlockStyle,
   type DocumentStyles,
@@ -80,12 +81,16 @@ export function PageSetupDialog({
   const multiSection = !!sections && sections.count > 1;
   const [scope, setScope] = useState<PageSetupScope>("section");
 
-  useEffect(() => {
-    if (open) {
-      setDraft(normalizePageLayout(layout));
-      setScope("section");
-    }
-  }, [open, layout]);
+  // Starts from the page's settings when it opens, and again if they change.
+  // The page just being drawn again (a save, someone typing) leaves the fields.
+  const [startedFrom, setStartedFrom] = useState<PageLayout | null>(null);
+  if (open && (!startedFrom || !layoutEquals(startedFrom, layout))) {
+    setStartedFrom(layout);
+    setDraft(normalizePageLayout(layout));
+    setScope("section");
+  } else if (!open && startedFrom) {
+    setStartedFrom(null);
+  }
 
   const setMargin = (key: PageMargin, raw: string) => {
     const value = Number(raw);

@@ -18,6 +18,22 @@ export function serializeXml(node: Node): string {
   return new XMLSerializer().serializeToString(node);
 }
 
+/** Where the root element starts: after the declaration, comments and line breaks. */
+function rootStart(xml: string): number {
+  const match = /<(?![?!])/.exec(xml);
+  return match ? match.index : 0;
+}
+
+/** Everything before the root element (`<?xml …?>` and the line break Word puts after it). */
+export function prologOf(xml: string): string {
+  return xml.slice(0, rootStart(xml));
+}
+
+/** `xml` with its prolog replaced, since the parser drops whitespace outside the root. */
+export function withProlog(xml: string, prolog: string): string {
+  return prolog + xml.slice(rootStart(xml));
+}
+
 export function isElement(node: Node): node is Element {
   return node.nodeType === 1;
 }

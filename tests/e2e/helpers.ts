@@ -7,6 +7,20 @@ export const LOCAL_RELAY_URL = "ws://localhost:7449";
 export const LOCAL_RELAY_CONTROL = "http://localhost:7449";
 export const LOCAL_BLOSSOM = "http://localhost:7450";
 
+/** Requests the test Blossom server has served (since /clear), in order. */
+export async function blossomRequests(): Promise<
+  { method: string; path: string; at: number; status: number }[]
+> {
+  return fetch(`${LOCAL_BLOSSOM}/log`).then((response) => response.json());
+}
+
+/** How many blobs were uploaded since `since` (ms). */
+export async function uploadsSince(since: number): Promise<number> {
+  return (await blossomRequests()).filter(
+    (r) => r.method === "PUT" && r.path === "/upload" && r.at >= since && r.status === 200,
+  ).length;
+}
+
 /**
  * Empty matching events from the test relay via its HTTP control surface. Pass
  * an author/id filter to scope the wipe (recommended) — the relay is shared
@@ -241,6 +255,23 @@ export async function pasteIntoEditor(page: Page, text: string) {
 export async function save(page: Page) {
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page).toHaveURL(/\/doc\/naddr1/, { timeout: 20_000 });
+}
+
+/**
+ * Save a page that already exists and wait until the relay holds the new
+ * version (`save` only waits for the page's address, which an existing page
+ * already has).
+ */
+export async function saveEdit(page: Page) {
+  const author = pubkeyFromDocUrl(page.url());
+  const newest = async () =>
+    Math.max(
+      0,
+      ...(await queryLocalRelay({ kinds: [33458], authors: [author] })).map((e) => e.created_at),
+    );
+  const before = await newest();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(newest, { timeout: 60_000 }).toBeGreaterThan(before);
 }
 
 /** A page sheet's header or footer band. */

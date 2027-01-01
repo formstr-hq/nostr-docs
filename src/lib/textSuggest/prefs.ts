@@ -2,8 +2,6 @@ import { DEFAULT_PREFS, type TextSuggestPrefs } from "./types";
 
 const PREFS_KEY = "formstr:textSuggest:prefs";
 
-const isTauri =
-  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 const isCapacitor =
   typeof window !== "undefined" && "Capacitor" in window;
 
@@ -40,16 +38,6 @@ function safeMerge(parsed: unknown): TextSuggestPrefs {
 }
 
 export async function loadPrefs(): Promise<TextSuggestPrefs> {
-  if (isTauri) {
-    try {
-      const { load } = await import("@tauri-apps/plugin-store");
-      const store = await load("text-suggest.json");
-      const raw = await store.get<TextSuggestPrefs>(PREFS_KEY);
-      return safeMerge(raw);
-    } catch {
-      return defaultsWithSessionModels();
-    }
-  }
   if (isCapacitor) {
     try {
       const { Preferences } = await import("@capacitor/preferences");
@@ -79,17 +67,6 @@ export async function savePrefs(prefs: TextSuggestPrefs): Promise<void> {
     activeModelId: null,
   };
 
-  if (isTauri) {
-    try {
-      const { load } = await import("@tauri-apps/plugin-store");
-      const store = await load("text-suggest.json");
-      await store.set(PREFS_KEY, persistedPrefs);
-      await store.save();
-    } catch {
-      // ignore
-    }
-    return;
-  }
   if (isCapacitor) {
     try {
       const { Preferences } = await import("@capacitor/preferences");

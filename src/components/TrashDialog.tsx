@@ -37,24 +37,33 @@ import { publishEvent } from "../nostr/publish";
 import { signerManager } from "../signer";
 import { encodeNKeys } from "../utils/nkeys";
 import ConfirmModal from "./common/ConfirmModal";
+import { releaseDeletedPage } from "../lib/pageBlobs";
 
 type TrashItem = LocalStoredEvent & { title: string; event: Event };
 
-async function decryptTitle(entry: LocalStoredEvent & { event: Event }): Promise<string> {
+/** The stored content of a trashed page, or undefined if it can't be read. */
+async function decryptContent(entry: LocalStoredEvent & { event: Event }): Promise<string | undefined> {
   try {
-    let content: string;
     if (entry.viewKey) {
       const conversationKey = getConversationKey(
         hexToBytes(entry.viewKey),
         getPublicKey(hexToBytes(entry.viewKey)),
       );
-      content = nip44.decrypt(entry.event.content, conversationKey);
-    } else {
-      const signer = await signerManager.getSigner();
-      if (!signer) return "Untitled";
-      const pubkey = await signer.getPublicKey();
-      content = await signer.nip44Decrypt!(pubkey, entry.event.content);
+      return nip44.decrypt(entry.event.content, conversationKey);
     }
+    const signer = await signerManager.getSigner();
+    if (!signer) return undefined;
+    const pubkey = await signer.getPublicKey();
+    return await signer.nip44Decrypt!(pubkey, entry.event.content);
+  } catch {
+    return undefined;
+  }
+}
+
+async function decryptTitle(entry: LocalStoredEvent & { event: Event }): Promise<string> {
+  try {
+    const content = await decryptContent(entry);
+    if (content === undefined) return "Untitled";
     const firstLine = content.split("\n").find((l) => l.trim()) ?? "";
     return firstLine.replace(/^#+\s*/, "").slice(0, 60).trim() || "Untitled";
   } catch {
@@ -145,6 +154,17 @@ export default function TrashDialog({
 
   const handlePermanentDelete = async () => {
     if (!confirmItem) return;
+    // Its stored parts go with it. Only a page this account wrote is
+    // cleaned up: a shared page's blobs belong to its author.
+    const signer = await signerManager.getSigner().catch(() => null);
+    const me = signer ? await signer.getPublicKey().catch(() => undefined) : undefined;
+    const ownedByMe =
+      confirmItem.event.pubkey === me ||
+      (!!confirmItem.editKey &&
+        confirmItem.event.pubkey === getPublicKey(hexToBytes(confirmItem.editKey)));
+    if (ownedByMe) {
+      releaseDeletedPage(confirmItem.address, [await decryptContent(confirmItem)]);
+    }
     await removeLocalEvent(confirmItem.address);
     setItems((prev) => prev.filter((i) => i.address !== confirmItem.address));
     setConfirmItem(null);

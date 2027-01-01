@@ -253,6 +253,14 @@
   margin: 1em 0;
   background: rgba(128, 128, 128, 0.04);
 }
+/* Word's horizontal line: drawn as the line, not as a preserved-content box. */
+[data-ooxml-block].ooxml-rule {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0.6em 0;
+  background: none;
+}
 .ooxml-block-label,
 [data-ooxml-block]:empty::before {
   display: block;
@@ -538,3 +546,80 @@
   outline-offset: 2px;
 }
 
+
+/* A Word footnote/endnote reference: its number, the note on hover. */
+.ooxml-note-ref {
+  cursor: help;
+  /* Raised like Word's, without pushing its line down. */
+  line-height: 0;
+}
+
+/* A page or column break inside a line of Word text. */
+.ooxml-break {
+  display: block;
+  margin: 0.4em 0;
+  border-top: 1px dashed rgba(128, 128, 128, 0.6);
+  line-height: 0;
+}
+.ooxml-break::after {
+  content: "Page break";
+  position: relative;
+  top: -0.6em;
+  padding: 0 6px;
+  font-size: 0.7rem;
+  opacity: 0.6;
+  background: inherit;
+}
+.ooxml-break[data-break="column"]::after {
+  content: "Column break";
+}
+
+/* Pages a sheet's text runs over (extensions/Pagination): the gap drawn at
+   each break holds the rest of the page, its footer, the space between pages
+   and the next page's header. Hidden while the text is measured. */
+.pm-page-gap {
+  display: block;
+  box-sizing: border-box;
+  cursor: default;
+  user-select: none;
+  text-indent: 0;
+  text-align: left;
+  white-space: normal;
+}
+/* The same page break in a section's other column: blank, beside the gap. */
+.pm-page-gap-twin { pointer-events: none; }
+.pm-page-gap-foot,
+.pm-page-gap-head {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+.pm-page-gap-foot { justify-content: flex-end; }
+.pm-page-gap-sep {
+  height: 32px;
+  background: var(--page-canvas, #ededed);
+  /* Covers the sheet's own shadow at the sides, shades the page edges. */
+  box-shadow:
+    -48px 0 0 var(--page-canvas, #ededed),
+    48px 0 0 var(--page-canvas, #ededed),
+    inset 0 9px 9px -9px rgba(15, 23, 42, 0.16),
+    inset 0 -9px 9px -9px rgba(15, 23, 42, 0.16);
+}
+.pm-page-gap-row > td {
+  padding: 0 !important;
+  border: none !important;
+  background: none !important;
+}
+.pm-paginating .pm-page-gap,
+.pm-paginating .pm-page-gap-row,
+.pm-paginating .pm-page-repeat {
+  display: none !important;
+}
+.tiptap .tableWrapper:has(.pm-page-gap-row) { overflow: visible; }
+
+/* An empty paragraph from Word is as tall as its paragraph mark's font. */
+.tiptap p[data-word-mark]:has(> br.ProseMirror-trailingBreak:only-child) {
+  font-size: var(--word-mark-size, inherit);
+  font-family: var(--word-mark-font, inherit);
+}

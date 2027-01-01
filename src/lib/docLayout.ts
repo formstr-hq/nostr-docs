@@ -1,3 +1,4 @@
+import type { WordCharLook, WordStyleLook } from "./ooxml/styles";
 import type { JSONContent } from "@tiptap/core";
 
 /**
@@ -114,6 +115,79 @@ export interface PageLayout {
   ruleColor?: string;
   header?: PageHeaderFooter;
   footer?: PageHeaderFooter;
+  /**
+   * Set on a page imported from Word: it is shown as Word shows it, on white
+   * paper with its own colours in every app theme, without the editor's own
+   * spacing, and with Word's space before and after a plain paragraph.
+   */
+  word?: WordPresentation;
+}
+
+export interface WordPresentation {
+  spaceBeforePt: number;
+  spaceAfterPt: number;
+  /** The look of each Word paragraph style the page uses, by style id. */
+  styles?: Record<string, WordStyleLook>;
+  /** The look of each Word character style the page uses, by style id. */
+  charStyles?: Record<string, WordCharLook>;
+  /**
+   * How far Word draws the header from the page's top edge and the footer
+   * from its bottom edge, in the margins (pt).
+   */
+  headerPt?: number;
+  footerPt?: number;
+}
+
+function normalizeCharStyles(input: unknown): Record<string, WordCharLook> | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const out: Record<string, WordCharLook> = {};
+  for (const [id, raw] of Object.entries(input as Record<string, Partial<WordCharLook>>)) {
+    if (!STYLE_ID.test(id) || !raw || typeof raw !== "object") continue;
+    const look: WordCharLook = {};
+    const font = typeof raw.fontFamily === "string" ? raw.fontFamily.replace(/["\\;<>{}]/g, "").trim().slice(0, 64) : "";
+    if (font) look.fontFamily = font;
+    if (Number.isFinite(Number(raw.fontSizePt)) && raw.fontSizePt) look.fontSizePt = clamp(Number(raw.fontSizePt), 1, 200, 11);
+    for (const key of ["bold", "italic", "underline", "strike", "caps"] as const) {
+      if (typeof raw[key] === "boolean") look[key] = raw[key];
+    }
+    if (typeof raw.color === "string" && /^#[0-9A-Fa-f]{6}$/.test(raw.color)) look.color = raw.color;
+    if (raw.verticalAlign === "super" || raw.verticalAlign === "sub") look.verticalAlign = raw.verticalAlign;
+    out[id] = look;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const STYLE_ID = /^[A-Za-z0-9_.-]{1,64}$/;
+const ALIGNS = new Set(["left", "center", "right", "justify"]);
+
+function normalizeWordStyles(input: unknown): Record<string, WordStyleLook> | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const out: Record<string, WordStyleLook> = {};
+  for (const [id, raw] of Object.entries(input as Record<string, Partial<WordStyleLook>>)) {
+    if (!STYLE_ID.test(id) || !raw || typeof raw !== "object") continue;
+    const font = typeof raw.fontFamily === "string" ? raw.fontFamily.replace(/["\\;<>{}]/g, "").trim().slice(0, 64) : "";
+    const color = typeof raw.color === "string" && /^#[0-9A-Fa-f]{6}$/.test(raw.color) ? raw.color : undefined;
+    out[id] = {
+      ...(font ? { fontFamily: font } : {}),
+      fontSizePt: clamp(Number(raw.fontSizePt), 1, 200, 11),
+      bold: raw.bold === true,
+      ...(Number.isFinite(Number(raw.fontWeight)) && raw.fontWeight
+        ? { fontWeight: clamp(Number(raw.fontWeight), 100, 900, 400) }
+        : {}),
+      italic: raw.italic === true,
+      caps: raw.caps === true,
+      ...(color ? { color } : {}),
+      spaceBeforePt: clamp(Number(raw.spaceBeforePt), 0, 200, 0),
+      spaceAfterPt: clamp(Number(raw.spaceAfterPt), 0, 200, 0),
+      lineHeight: clamp(Number(raw.lineHeight), 0.5, 5, 1.2),
+      ...(typeof raw.align === "string" && ALIGNS.has(raw.align) ? { align: raw.align } : {}),
+      ...(Number.isFinite(Number(raw.letterSpacingPt)) && raw.letterSpacingPt
+        ? { letterSpacingPt: clamp(Number(raw.letterSpacingPt), -10, 20, 0) }
+        : {}),
+      contextual: raw.contextual === true,
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export const DEFAULT_STYLES: DocumentStyles = {
@@ -136,13 +210,27 @@ export const SYSTEM_FONT_STACK =
   '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 
 /**
- * CSS font-family for a document font, with the system stack behind it so a
- * font that is not installed degrades to the UI font instead of the browser's
- * serif default.
+ * Free fonts drawn with the same widths as a common Office font, so a
+ * document's lines break in the same places where the Office font is missing.
+ */
+const METRIC_CLONES: Record<string, string[]> = {
+  calibri: ["Carlito"],
+  cambria: ["Caladea"],
+  arial: ["Liberation Sans", "Arimo"],
+  "times new roman": ["Liberation Serif", "Tinos"],
+  "courier new": ["Liberation Mono", "Cousine"],
+};
+
+/**
+ * CSS font-family for a document font, with its metric-compatible stand-ins
+ * and the system stack behind it, so a font that is not installed degrades
+ * to the UI font instead of the browser's serif default.
  */
 export function cssFontFamily(family: string): string {
   if (family === SYSTEM_FONT_FAMILY) return SYSTEM_FONT_STACK;
-  return `"${family.replace(/["\\]/g, "")}", ${SYSTEM_FONT_STACK}`;
+  const name = family.replace(/["\\]/g, "");
+  const clones = (METRIC_CLONES[name.toLowerCase()] ?? []).map((clone) => `"${clone}", `).join("");
+  return `"${name}", ${clones}${SYSTEM_FONT_STACK}`;
 }
 
 export const DEFAULT_PAGE_LAYOUT: PageLayout = {
@@ -364,6 +452,18 @@ export function normalizePageLayout(input: unknown): PageLayout {
     ruleColor: cleanColor(raw.ruleColor),
     header: cleanHeaderFooter(raw.header),
     footer: cleanHeaderFooter(raw.footer),
+    ...(raw.word && typeof raw.word === "object"
+      ? {
+          word: {
+            spaceBeforePt: clamp(Number(raw.word.spaceBeforePt), 0, 200, 0),
+            spaceAfterPt: clamp(Number(raw.word.spaceAfterPt), 0, 200, 0),
+            ...(normalizeWordStyles(raw.word.styles) ? { styles: normalizeWordStyles(raw.word.styles) } : {}),
+            ...(normalizeCharStyles(raw.word.charStyles) ? { charStyles: normalizeCharStyles(raw.word.charStyles) } : {}),
+            ...(typeof raw.word.headerPt === "number" ? { headerPt: clamp(raw.word.headerPt, 0, 400, 36) } : {}),
+            ...(typeof raw.word.footerPt === "number" ? { footerPt: clamp(raw.word.footerPt, 0, 400, 36) } : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -407,6 +507,34 @@ export function extractLegacyLayout(plaintext: string): {
 }
 
 /** Physical + CSS-pixel page dimensions for the given layout (96dpi). */
+/**
+ * Where a Word page's header or footer sits on a fixed page: its distance
+ * from the page edge inside a margin this deep (px). Undefined off Word pages.
+ */
+export function wordBandPlace(
+  layout: PageLayout,
+  band: "header" | "footer",
+): { marginPx: number; distancePx: number } | undefined {
+  const distancePt = band === "header" ? layout.word?.headerPt : layout.word?.footerPt;
+  if (distancePt === undefined) return undefined;
+  const marginIn = band === "header" ? layout.margins.top : layout.margins.bottom;
+  return {
+    marginPx: Math.max(0, Math.round(marginIn * 96)),
+    distancePx: Math.max(0, Math.round((distancePt * 96) / 72)),
+  };
+}
+
+/** A fixed page's margins in px, as its padding and its bands use them. */
+export function fixedPageMargins(layout: PageLayout) {
+  const margin = (inches: number) => `${Math.max(0, Math.round(inches * 96))}px`;
+  return {
+    top: margin(layout.margins.top),
+    right: margin(layout.margins.right),
+    bottom: margin(layout.margins.bottom),
+    left: margin(layout.margins.left),
+  };
+}
+
 export function getPageDimensions(layout: PageLayout): PageDimensions {
   const base = PAGE_SIZES[layout.pageSize] ?? PAGE_SIZES.A4;
   const landscape = layout.orientation === "landscape";
@@ -454,6 +582,81 @@ export function blockStyleToCss(style: BlockStyle | undefined) {
       ? `${(style.marginBottomPt * 96) / 72}px`
       : undefined,
   };
+}
+
+/* ── Page setup on a page from Word ──────────────────────────────────────
+ * Its paragraphs are drawn from their Word styles' looks (layout.word.styles),
+ * so what the user picks in Page setup goes into those.
+ */
+
+type HeadingKey = "h1" | "h2" | "h3" | "h4";
+
+/** The Page setup row a Word style belongs to: Heading 1 to 4 (Title and Subtitle have none). */
+function headingKeyOf(styleId: string): HeadingKey | null {
+  const level = /^heading([1-4])$/i.exec(styleId.replace(/[\s_-]/g, ""))?.[1];
+  return level ? (`h${level}` as HeadingKey) : null;
+}
+
+const isTitleStyle = (styleId: string) => /^(sub)?title$/i.test(styleId);
+
+const weightOf = (look: WordStyleLook) => look.fontWeight ?? (look.bold ? 700 : 400);
+
+/** The layout as Page setup shows it: headings as the page's Word styles draw them. */
+export function pageSetupLayout(layout: PageLayout): PageLayout {
+  if (!layout.word?.styles) return layout;
+  const styles: DocumentStyles = { ...layout.styles };
+  for (const [id, look] of Object.entries(layout.word.styles)) {
+    const key = headingKeyOf(id);
+    if (!key) continue;
+    styles[key] = {
+      ...styles[key],
+      fontSizePt: look.fontSizePt,
+      fontWeight: weightOf(look),
+      align: look.align ?? "left",
+      textTransform: look.caps ? "uppercase" : "none",
+      ...(look.color ? { color: look.color } : {}),
+    };
+  }
+  return { ...layout, styles };
+}
+
+/**
+ * `next` with every text setting the user changed since `before` carried into
+ * the page's Word style looks. What they left alone stays as Word has it.
+ */
+export function withChangedStyles(before: PageLayout, next: PageLayout): PageLayout {
+  const looks = next.word?.styles;
+  if (!looks) return next;
+  const was = normalizePageLayout(before);
+  const now = normalizePageLayout(next);
+  const fontChanged = now.fontFamily !== was.fontFamily;
+  const lineHeightOf = (layout: PageLayout) => layout.styles?.paragraph?.lineHeight ?? layout.lineHeight;
+  const sizeOf = (layout: PageLayout) => layout.styles?.paragraph?.fontSizePt ?? layout.fontSizePt;
+  const changed: Record<string, WordStyleLook> = {};
+  for (const [id, look] of Object.entries(looks)) {
+    const key = headingKeyOf(id);
+    const heading = !!key || isTitleStyle(id);
+    const own: WordStyleLook = { ...look };
+    // The base font and line height are the whole document's; a body style
+    // with a font of its own (code, say) keeps it.
+    if (fontChanged && (heading || !own.fontFamily || own.fontFamily === was.fontFamily)) delete own.fontFamily;
+    if (lineHeightOf(now) !== lineHeightOf(was)) own.lineHeight = lineHeightOf(now);
+    if (!heading && sizeOf(now) !== sizeOf(was) && own.fontSizePt === sizeOf(was)) own.fontSizePt = sizeOf(now);
+    if (key || !heading) {
+      const a = was.styles?.[key ?? "paragraph"] ?? {};
+      const b = now.styles?.[key ?? "paragraph"] ?? {};
+      if (b.align && b.align !== a.align && (key || (own.align ?? "left") === (a.align ?? "left"))) own.align = b.align;
+      if (b.fontWeight && b.fontWeight !== a.fontWeight && (key || weightOf(own) === (a.fontWeight ?? 400))) {
+        own.fontWeight = b.fontWeight;
+        own.bold = b.fontWeight >= 600;
+      }
+      if (key && b.fontSizePt && b.fontSizePt !== a.fontSizePt) own.fontSizePt = b.fontSizePt;
+      if (b.color && b.color !== a.color) own.color = b.color;
+      if (b.textTransform && b.textTransform !== a.textTransform) own.caps = b.textTransform === "uppercase";
+    }
+    changed[id] = own;
+  }
+  return { ...next, word: { ...next.word!, styles: changed } };
 }
 
 export function layoutEquals(a: PageLayout, b: PageLayout): boolean {

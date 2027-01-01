@@ -7,7 +7,68 @@ import { DocxPackage } from "./ooxml/package";
 import { parseDocumentXml, serializeDocumentXml } from "./ooxml/body";
 import { resolveImageBlocks } from "./ooxml/images";
 import { ooxmlToRichDocument } from "./ooxml/rich";
+import { readNoteTexts } from "./ooxml/notes";
+import { isHorizontalLine } from "./ooxml/rule";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
+import { giveCopiedNotesTheirOwn } from "./ooxml/noteCopies";
+import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
+import { readThemeFonts } from "./ooxml/theme";
+import { tableLook, tableStylesFromXml } from "./ooxml/tables";
+import {
+  cssLineHeight,
+  readCharStyleLooks,
+  readDocumentDefaults,
+  readStyleLooks,
+  styleBreakRules,
+  styleBreaksOf,
+} from "./ooxml/styles";
+import { readNumbering } from "./ooxml/numbering";
+import { readWordStyles } from "./ooxml/paragraphStyles";
+import { applyListNumbering } from "./ooxml/lists";
+
+/** The paragraph styles the body uses, other than the default one. */
+function usedParagraphStyles(parsed: OoxmlDocument): Set<string> {
+  const ids = new Set<string>();
+  const add = (paragraph: OoxmlParagraph) => {
+    if (paragraph.styleId) ids.add(paragraph.styleId);
+  };
+  for (const block of parsed.blocks) {
+    if (block.kind === "paragraph") add(block);
+    else if (block.kind === "table") block.rows.forEach((row) => row.cells.forEach((cell) => cell.paragraphs.forEach(add)));
+  }
+  for (const [id, style] of parsed.wordStyles ?? []) {
+    if (style.type === "paragraph" && /^Normal$/i.test(id)) ids.delete(id);
+  }
+  return ids;
+}
+
+/** The character styles the body's text uses. */
+function usedCharacterStyles(parsed: OoxmlDocument): Set<string> {
+  const ids = new Set<string>();
+  const add = (paragraph: OoxmlParagraph) => paragraph.runs.forEach((run) => run.styleId && ids.add(run.styleId));
+  for (const block of parsed.blocks) {
+    if (block.kind === "paragraph") add(block);
+    else if (block.kind === "table") block.rows.forEach((row) => row.cells.forEach((cell) => cell.paragraphs.forEach(add)));
+  }
+  return ids;
+}
+
+/**
+ * What the body's text needs from the rest of the package: the theme's fonts,
+ * the styles and the lists. Import and export read the same, so an untouched
+ * paragraph is recognised as untouched.
+ */
+async function readPackageStyles(parsed: OoxmlDocument, pkg: DocxPackage): Promise<void> {
+  parsed.themeFonts = await readThemeFonts(pkg);
+  parsed.wordStyles = await readWordStyles(pkg);
+  parsed.numbering = await readNumbering(pkg);
+  // Where Word lets pages break around each paragraph style (keep with next, …).
+  const paragraphStyles = [...parsed.wordStyles].filter(([, style]) => style.type === "paragraph").map(([id]) => id);
+  parsed.breakRules = styleBreakRules(
+    pkg.hasPart("word/styles.xml") ? await pkg.text("word/styles.xml") : undefined,
+    paragraphStyles,
+  );
+}
 import {
   allSectionElements,
   applyLayoutToSection,
@@ -18,10 +79,11 @@ import {
 import { sectionLayout, setupDiff, type SectionSetup } from "./sections";
 import { importHeaderFooters, type BandSource } from "./ooxml/headerFooter";
 import { writeSectionsToPackage, type BandForExport } from "./ooxml/headerFooterWriter";
-import type { OoxmlDocument } from "./ooxml/body";
+import type { OoxmlDocument, OoxmlParagraph } from "./ooxml/body";
 import { fetchEncryptedBytes } from "./encryptedBlob";
 import { dataUrlToBytes } from "./base64";
 import { PAGE_FOOTER, PAGE_HEADER, type BandVariant } from "./headerFooterDoc";
+import { blossomFetch } from "../blossom/request";
 
 export interface DocxImportResult {
   doc: JSONContent;
@@ -47,7 +109,8 @@ export async function resolveOoxmlPackageBase64(
 function countRawBlocks(doc: JSONContent): number {
   let count = 0;
   const visit = (node: JSONContent) => {
-    if (node.type === "ooxmlBlock") count += 1;
+    // A horizontal line is drawn as one: nothing is hidden there.
+    if (node.type === "ooxmlBlock" && !isHorizontalLine(String(node.attrs?.xml ?? ""))) count += 1;
     for (const child of node.content ?? []) visit(child);
   };
   visit(doc);
@@ -68,11 +131,16 @@ export async function docxToRichDocument(
 ): Promise<DocxImportResult> {
   const pkg = await DocxPackage.load(data);
   const documentXml = await pkg.text("word/document.xml");
-  const parsed = parseDocumentXml(documentXml);
+  const parsed = parseDocumentXml(documentXml, await bodyLinks(pkg));
+  await readPackageStyles(parsed, pkg);
+  applyListNumbering(parsed, parsed.wordStyles!, parsed.numbering!);
   await resolveImageBlocks(parsed, pkg);
   // Sections: the first section's page setup is the document layout; later
   // sections store what differs (see lib/sections).
-  const sectionLayouts = allSectionElements(documentXml).map((sectPr) =>
+  const sectionElements = allSectionElements(documentXml);
+  // Where Word draws the header and footer in the first section's margins.
+  const firstMargins = sectionElements[0] ? sectionFromElement(sectionElements[0]).margins : undefined;
+  const sectionLayouts = sectionElements.map((sectPr) =>
     pageSetupToLayout(
       { section: sectionFromElement(sectPr), headers: [], footers: [] },
       { ...DEFAULT_PAGE_LAYOUT, canvasType: "page" },
@@ -83,8 +151,22 @@ export async function docxToRichDocument(
     const previous = sectionLayout(sectionLayouts[0], setups, index - 1);
     setups.push(setupDiff(previous, sectionLayouts[index]));
   }
+  const notes = await readNoteTexts(pkg);
+  // A plain paragraph as Word draws it, and each style the body uses.
+  const defaults = await readDocumentDefaults(pkg, parsed.themeFonts ?? {});
+  const styleLooks = await readStyleLooks(pkg, parsed.themeFonts ?? {}, usedParagraphStyles(parsed));
+  const stylesXml = pkg.hasPart("word/styles.xml") ? await pkg.text("word/styles.xml") : undefined;
+  const tableStyles = tableStylesFromXml(stylesXml);
   const body = ooxmlToRichDocument(parsed, {
+    tableLook: (table) =>
+      tableLook(table, tableStyles, { fontFamily: defaults.fontFamily, fontSizePt: defaults.fontSizePt }),
     sectionBreak: (index) => ({ ...(setups[index] ?? {}) }),
+    noteText: (kind, id) => notes.get(`${kind}:${id}`) ?? "",
+    paragraphBreaks: (styleId) => styleBreaksOf(parsed.breakRules, styleId),
+    paragraphFont: (styleId) => {
+      const look = styleId ? styleLooks[styleId] : undefined;
+      return { fontFamily: look?.fontFamily ?? defaults.fontFamily, fontSizePt: look?.fontSizePt ?? defaults.fontSizePt };
+    },
   });
   // Headers/footers (every variant Word shows) are document content: band
   // nodes carrying their source part, so untouched ones export unchanged.
@@ -108,12 +190,29 @@ export async function docxToRichDocument(
     ],
   };
   const setup = await parsePageSetup(pkg);
-  const layout =
+  const pageSetup =
     sectionLayouts[0] ??
     pageSetupToLayout(setup, {
       ...DEFAULT_PAGE_LAYOUT,
       canvasType: "page",
     });
+  // The page draws a plain paragraph with the document's own font, size,
+  // line spacing and space around it, on Word's white paper.
+  const layout: PageLayout = {
+    ...pageSetup,
+    ...(defaults.fontFamily ? { fontFamily: defaults.fontFamily } : {}),
+    fontSizePt: defaults.fontSizePt,
+    lineHeight: Math.max(1, cssLineHeight(defaults.line, defaults.fontFamily, defaults.fontSizePt)),
+    word: {
+      spaceBeforePt: defaults.spaceBeforePt,
+      spaceAfterPt: defaults.spaceAfterPt,
+      styles: styleLooks,
+      charStyles: await readCharStyleLooks(pkg, parsed.themeFonts ?? {}, usedCharacterStyles(parsed)),
+      // Word's default is half an inch.
+      headerPt: (firstMargins?.headerTwips ?? 720) / 20,
+      footerPt: (firstMargins?.footerTwips ?? 720) / 20,
+    },
+  };
 
   const rawBlocks = countRawBlocks(doc);
   const messages: string[] = [];
@@ -196,7 +295,7 @@ async function loadBandImage(attrs: Record<string, unknown>) {
         decryptionNonce: String(attrs.decryptionNonce),
       } as Parameters<typeof fetchEncryptedBytes>[0]);
     } else {
-      const response = await fetch(src);
+      const response = await blossomFetch(src);
       if (!response.ok) return null;
       data = new Uint8Array(await response.arrayBuffer());
     }
@@ -220,9 +319,9 @@ async function loadBandImage(attrs: Record<string, unknown>) {
 }
 
 /**
- * Write an edited rich document back into its original DOCX package. The body
- * is rebuilt from editable paragraphs/tables; raw `ooxmlBlock` nodes are
- * re-emitted; every other part (headers/footers, media, comments, footnotes,
+ * Write an edited rich document back into its original DOCX package. Blocks that
+ * didn't change keep their exact XML, edited ones are rewritten, raw
+ * `ooxmlBlock` nodes are re-emitted, new pictures are added; every other part (headers/footers, media, comments, footnotes,
  * styles) is left untouched.
  */
 export async function richDocumentToDocxBlob(
@@ -231,8 +330,9 @@ export async function richDocumentToDocxBlob(
   layout?: PageLayout,
 ): Promise<Blob> {
   const pkg = await DocxPackage.load(base64ToBytes(packageBase64));
-  const parsed = parseDocumentXml(await pkg.text("word/document.xml"));
-  applyRichDocumentToOoxml(parsed, doc);
+  const parsed = parseDocumentXml(await pkg.text("word/document.xml"), await bodyLinks(pkg));
+  await readPackageStyles(parsed, pkg);
+  applyRichDocumentToOoxml(parsed, await embedNewImages(pkg, await giveCopiedNotesTheirOwn(pkg, doc), loadBandImage));
   // Each section's page setup goes into the sectPr that ends it.
   const starts = sectionStartsOf(doc);
   await writeSectionsToPackage(pkg, parsed, {

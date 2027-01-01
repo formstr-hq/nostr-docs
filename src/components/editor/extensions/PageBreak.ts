@@ -34,6 +34,8 @@ export const PageBreak = Node.create({
         renderHTML: (attributes: { section?: unknown }) =>
           attributes.section ? { "data-section": JSON.stringify(attributes.section) } : {},
       },
+      /** A break imported from Word: its paragraph, written back unchanged. */
+      xml: { default: null, rendered: false },
     };
   },
 

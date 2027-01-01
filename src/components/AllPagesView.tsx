@@ -1,3 +1,9 @@
+import { forgetDeletedPage } from "../lib/storage/forgetDeletedPage";
+import LocalFileCard, { fileTime } from "./LocalFileCard";
+import OpenFileCard from "./OpenFileCard";
+import { useLocalFiles } from "../contexts/LocalFilesContext";
+import type { LocalFileEntry } from "../lib/localFiles";
+import { isDesktopApp } from "../lib/platform";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
@@ -34,7 +40,6 @@ import PagesLogo from "./PagesLogo";
 import UserMenu from "./UserMenu";
 import TrashDialog from "./TrashDialog";
 import ConfirmModal from "./common/ConfirmModal";
-import { deleteEvent } from "../nostr/deleteRequest";
 import { TemplatePickerDialog } from "./TemplatePickerDialog";
 import { clearDraft, loadDraft, saveDraft } from "../lib/draftStore";
 import { normalizePageLayout } from "../lib/docLayout";
@@ -44,7 +49,6 @@ import type { DocumentTemplate } from "../lib/docTemplates";
 import {
   loadTrashedEvents,
   removeLocalEvent,
-  trashLocalEvent,
 } from "../lib/localStore";
 import { useDocumentContext } from "../contexts/DocumentContext";
 import { useSharedPages } from "../contexts/SharedDocsContext";
@@ -56,6 +60,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { nip19 } from "nostr-tools";
 import { encodeNKeys } from "../utils/nkeys";
 import RelayPresenceIndicator from "./RelayPresenceIndicator";
+import CloudOutlinedIcon from "@mui/icons-material/CloudOutlined";
+import { blobStorageOf, storageNoun } from "../lib/blobStorage";
 import {
   heuristicTitle,
   useDocSearch,
@@ -183,6 +189,7 @@ export default function AllPagesView() {
     localOnlyAddresses,
     unmarkVisited,
     removeDocument,
+    deleteDocument,
     getDocumentKeys,
   } = useDocumentContext();
   const { sharedDocuments, getKeys } = useSharedPages();
@@ -351,23 +358,15 @@ export default function AllPagesView() {
 
   const handleConfirmDelete = async () => {
     if (!pendingDelete) return;
-    const { address, localOnly, eventIds } = pendingDelete;
+    const { address, localOnly } = pendingDelete;
     setPendingDelete(null);
-    if (!localOnly) {
-      try {
-        await deleteEvent({
-          address,
-          relays,
-          reason: "User requested deletion",
-          eventIds,
-        });
-      } catch (err) {
-        console.error("Failed to publish deletion event:", err);
-        setDeleteError("Failed to delete from relays");
-      }
+    try {
+      await deleteDocument(address, { localOnly });
+    } catch (err) {
+      console.error("Failed to publish deletion event:", err);
+      setDeleteError("Failed to delete from relays");
     }
-    removeDocument(address);
-    await trashLocalEvent(address).catch(() => {});
+    forgetDeletedPage(address);
     loadTrashedEvents()
       .then((items) => setTrashCount(items.length))
       .catch(() => {});
@@ -497,6 +496,43 @@ export default function AllPagesView() {
     });
   }, [workspaceItems, selectedTag, docTags, query, searchHits, sortBy, docTitles]);
 
+  // Desktop: documents on this computer sit in the same grid, on All pages and Device.
+  const { files: localFileList } = useLocalFiles();
+  const shownFiles = useMemo(() => {
+    if (!isDesktopApp() || selectedTag) return [];
+    if (activeCategory !== "all" && activeCategory !== "device") return [];
+    const q = query.trim().toLowerCase();
+    return localFileList.filter((file) => !q || file.path.toLowerCase().includes(q));
+  }, [localFileList, activeCategory, selectedTag, query]);
+
+  type GridItem = { kind: "page"; item: DocItem } | { kind: "file"; entry: LocalFileEntry };
+  const gridItems = useMemo((): GridItem[] => {
+    const pages: GridItem[] = filteredItems.map((item) => ({ kind: "page", item }));
+    if (shownFiles.length === 0) return pages;
+    const files = [...shownFiles].sort((a, b) =>
+      sortBy === "title"
+        ? a.name.localeCompare(b.name)
+        : sortBy === "date_created"
+          ? b.openedAt - a.openedAt
+          : fileTime(b) - fileTime(a),
+    );
+    if (sortBy === "title") return [...files.map((entry): GridItem => ({ kind: "file", entry })), ...pages];
+    // Merged by time with the pages.
+    const pageTime = (item: DocItem) =>
+      (sortBy === "date_created" ? item.history.versions.at(0) : item.history.versions.at(-1))?.event.created_at ?? 0;
+    const fileSeconds = (entry: LocalFileEntry) =>
+      sortBy === "date_created" ? Math.floor(entry.openedAt / 1000) : fileTime(entry);
+    const merged: GridItem[] = [];
+    let f = 0;
+    for (const page of pages) {
+      const item = (page as { item: DocItem }).item;
+      while (f < files.length && fileSeconds(files[f]) >= pageTime(item)) merged.push({ kind: "file", entry: files[f++] });
+      merged.push(page);
+    }
+    while (f < files.length) merged.push({ kind: "file", entry: files[f++] });
+    return merged;
+  }, [filteredItems, shownFiles, sortBy]);
+
   const totalCount = filteredItems.length;
 
   const headerTitle =
@@ -602,7 +638,15 @@ export default function AllPagesView() {
               fontSize: "0.84rem",
             }}
           >
-            <span>{totalCount} {totalCount === 1 ? "page" : "pages"}</span>
+            <span>
+              {[
+                (totalCount > 0 || shownFiles.length === 0) && `${totalCount} ${totalCount === 1 ? "page" : "pages"}`,
+                shownFiles.length > 0 &&
+                  `${shownFiles.length} ${shownFiles.length === 1 ? "file" : "files"} on this computer`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
           </Box>
         </Box>
 
@@ -898,11 +942,14 @@ export default function AllPagesView() {
           pb: 4,
         }}
       >
-        {filteredItems.map(({ address, history, origin }) => {
+        {gridItems.map((gridItem) => {
+          if (gridItem.kind === "file") return <LocalFileCard key={gridItem.entry.id} entry={gridItem.entry} />;
+          const { address, history, origin } = gridItem.item;
           const latest = history.versions.at(-1);
           if (!latest) return null;
 
           const { event, decryptedContent } = latest;
+          const storage = blobStorageOf(decryptedContent);
           const customTitle = docTitles.get(address);
           const titleTag = event.tags.find((t) => t[0] === "title")?.[1];
           const displayTitle =
@@ -1127,10 +1174,19 @@ export default function AllPagesView() {
                 <span>{formatRelativeTime(event.created_at)}</span>
                 {isRelaySynced &&
                   (address.split(":")[1] === user?.pubkey ? (
-                    <RelayPresenceIndicator event={event} relays={relays} />
+                    <RelayPresenceIndicator event={event} relays={relays} content={decryptedContent} />
                   ) : (
-                    <Tooltip title="Synced to relays">
+                    <Tooltip
+                      title={
+                        storage
+                          ? `Synced to relays · ${storageNoun(storage)} on ${storage.servers.map((s) => s.host).join(", ")}`
+                          : "Synced to relays"
+                      }
+                    >
                       <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.3 }}>
+                        {storage && (
+                          <CloudOutlinedIcon sx={{ fontSize: 14, mr: 0.35, color: "text.secondary" }} />
+                        )}
                         <Box sx={{ width: 4, height: 4, borderRadius: "50%", bgcolor: "#34D399" }} />
                         <Box sx={{ width: 4, height: 4, borderRadius: "50%", bgcolor: "#34D399" }} />
                       </Box>
@@ -1182,6 +1238,8 @@ export default function AllPagesView() {
             New page
           </Typography>
         </Box>
+
+        {isDesktopApp() && <OpenFileCard />}
       </Box>
 
       {/* ── Mobile Persistent Bottom Workspace Bar (Tap or swipe up to switch workspace) ── */}

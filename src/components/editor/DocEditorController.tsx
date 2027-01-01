@@ -1,3 +1,31 @@
+import {
+  dropRecovery,
+  formatOf,
+  rememberLocalFile,
+  type LocalFormat,
+  type LocalSnapshot,
+} from "../../lib/localFiles";
+import { forgetDeletedPage } from "../../lib/storage/forgetDeletedPage";
+import { mergeMarkdown, sameMarkdown } from "../../lib/markdownMerge";
+import {
+  beforeAppClose,
+  isDesktopApp,
+  onDroppedAttachment,
+  pickSavePath,
+  readFileAt,
+  revealFile,
+  saveFile,
+  writeFileAt,
+} from "../../lib/platform";
+import {
+  acceptFolderCopy,
+  changedFolderCopy,
+  fileNameFor,
+  folderCopyOf,
+  removeFolderCopy,
+  writeFolderCopy,
+  type FolderCopy,
+} from "../../lib/storage/pagesFolder";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
@@ -34,8 +62,8 @@ import {
 } from "@tiptap/pm/model";
 import { closeHistory } from "@tiptap/pm/history";
 import StarterKit from "@tiptap/starter-kit";
-import { TextStyle, FontSize, LineHeight } from "@tiptap/extension-text-style";
-import { FontFamily } from "@tiptap/extension-font-family";
+import { TextStyle, LineHeight, BackgroundColor } from "@tiptap/extension-text-style";
+import { DocumentFontFamily, DocumentFontSize, OoxmlDocAttrs, VerticalAlign } from "./extensions/WordFormatting";
 import TextAlign from "@tiptap/extension-text-align";
 import { Markdown } from "tiptap-markdown";
 import Link from "@tiptap/extension-link";
@@ -48,8 +76,12 @@ import { TableCell } from "@tiptap/extension-table-cell";
 import { Columns, Column } from "./extensions/Columns";
 import { MarkdownColor } from "./extensions/MarkdownColor";
 import { OoxmlBlock } from "./extensions/OoxmlBlock";
+import { OoxmlInline } from "./extensions/OoxmlInline";
 import { OoxmlImage } from "./extensions/OoxmlImage";
-import { Page, unwrapPages, wrapInPages } from "./extensions/Page";
+import { Page } from "./extensions/Page";
+import { Pagination, sheetGapCounts } from "./extensions/Pagination";
+import { ParagraphFlowExtension } from "./extensions/ParagraphFlow";
+import { unwrapPages, wrapInPages } from "./pageSheets";
 import { EncryptedFileNode } from "./extensions/EncryptedFileNode";
 import { CommentHighlight } from "./extensions/CommentHighlight";
 import { FormNode } from "./extensions/FormNode";
@@ -112,7 +144,6 @@ import {
   saveLocalDocState,
   markBroadcast,
   removeLocalEvent,
-  trashLocalEvent,
   setLocalOnlyFlag,
   clearVisitedFlag,
 } from "../../lib/localStore";
@@ -133,7 +164,7 @@ import ShareModal from "../ShareModal";
 import PublishArticleDialog from "../PublishArticleDialog";
 import { buildShareUrl, buildSharedDocPath, handleGeneratePrivateLink, handleSharePublic } from "./utils";
 import { encryptContent } from "../../utils/encryption";
-import { encryptFile } from "../../utils/fileEncryption";
+import { encryptFileSegmented } from "../../utils/segmentedFile";
 import { uploadToBlossom } from "../../blossom/client";
 import { useBlossomServers } from "../../contexts/BlossomContext";
 import {
@@ -159,26 +190,32 @@ import {
   exportAsHtml,
   exportAsPlainText,
   exportAsPdf,
-  exportAsDocx,
+  htmlToDocxBlob,
 } from "../../utils/exportDocument";
 import {
   parseDocumentContent,
   serializeRichDocument,
-  type BodyManifest,
   type OoxmlSource,
+  type ParsedDocumentContent,
 } from "../../lib/documentFormat";
+import { confirmPublished, queueReplacedBlobs } from "../../lib/pageBlobs";
+import { BlobDownloadError } from "../../lib/encryptedBlob";
 import {
   prepareRichDocumentForStorage,
+  parseWithKnownBody,
   resolveRichDocument,
 } from "../../lib/bodyChunking";
 import {
   resolveOoxmlPackageBase64,
+  docxToRichDocument,
   richDocumentToDocxBlob,
 } from "../../lib/docxToDocument";
 import { heuristicTitle } from "../../lib/docSearch";
 import {
   DEFAULT_PAGE_LAYOUT,
   layoutEquals,
+  pageSetupLayout,
+  withChangedStyles,
   type PageLayout,
 } from "../../lib/docLayout";
 import {
@@ -197,7 +234,7 @@ const RESYNC_FRESHNESS_MS = 2 * 60_000;
 // draft navigates to the document's own URL, which remounts this controller —
 // so the intent to open the Share dialog once that lands has to outlive the
 // instance. Session storage carries it across the remount.
-const REOPEN_SHARE_KEY = "formstr:reopenShareAfterSave";
+export const REOPEN_SHARE_KEY = "formstr:reopenShareAfterSave";
 
 /** Wall-clock seconds. Extracted to module scope so the React Compiler does not
  *  treat a raw `Date.now()` inside component-scope helpers as a render-time
@@ -354,20 +391,49 @@ function CommentHighlightEffect({ editor, mode }: { editor: Editor | null; mode:
   return null;
 }
 
+/** Desktop: a file on this computer opened in the editor (see LocalFilePage). */
+export interface LocalFileSession {
+  id: string;
+  name: string;
+  format: LocalFormat;
+  /** What to show: the file, or edits not saved to it yet. */
+  raw: string;
+  /** What the file holds. */
+  savedRaw: string;
+  layout: PageLayout;
+  packageBase64?: string;
+  recovered: boolean;
+  /** The file is in the editor. */
+  onReady: (snapshot: LocalSnapshot) => void;
+  /** Keeps unsaved edits in case the app closes (null: there are none). */
+  keep: (snapshot: LocalSnapshot | null) => void;
+  /** Writes the file. Resolves false when the user chose not to. */
+  save: (snapshot: LocalSnapshot) => Promise<boolean>;
+  /** Uploads the file as a page, and opens that to share it. */
+  share: (snapshot: LocalSnapshot) => Promise<void>;
+  reveal: () => void;
+  forget: () => void;
+}
+
+const now = () => Date.now();
+
 export function DocumentEditorController({
   viewKey,
   editKey,
   textSuggest,
+  localFile,
 }: {
   viewKey?: string;
   editKey?: string;
   textSuggest: TextSuggestHook;
+  localFile?: LocalFileSession;
 }) {
   const {
     documents,
-    selectedDocumentId,
+    selectedDocumentId: contextDocumentId,
     setSelectedDocumentId,
     removeDocument,
+    deleteDocument,
     addDocument,
     addImportedDocument,
     localOnlyAddresses,
@@ -388,7 +454,10 @@ export function DocumentEditorController({
   const navigate = useNavigate();
   const { relays } = useRelays();
 
-  const isDraft = selectedDocumentId === null;
+  // A file on this computer is neither a page nor a draft.
+  const selectedDocumentId = localFile ? null : contextDocumentId;
+  const isDraft = selectedDocumentId === null && !localFile;
+  const isLocalText = !!localFile && localFile.format !== "docx";
   // New drafts are rich documents. Legacy KIND_FILE pages load as Markdown;
   // personal ones are upgraded to the rich kind on their next save (see
   // upgradeLegacyDocument), shared ones stay Markdown.
@@ -399,7 +468,7 @@ export function DocumentEditorController({
     selectedKind === KIND_FILE || selectedKind === KIND_RICH_DOCUMENT
       ? selectedKind
       : KIND_RICH_DOCUMENT;
-  const isRichDocument = documentKind === KIND_RICH_DOCUMENT;
+  const isRichDocument = documentKind === KIND_RICH_DOCUMENT && !isLocalText;
 
   const isMobile = useMediaQuery("(max-width:900px)");
   const theme = useTheme();
@@ -462,7 +531,7 @@ export function DocumentEditorController({
   // Layout is owner-controlled for v2 group docs (like the roster/title). A
   // non-owner editor can still edit content, but must not silently keep a
   // different page setup. Legacy edit-key shares keep their old local behavior.
-  const canEditLayout = !isViewOnly && (!viewKey || isOwner || !!editKey);
+  const canEditLayout = !isViewOnly && !isLocalText && (!viewKey || isOwner || !!editKey);
   const commentsEnabled = !!viewKey && !!selectedDocumentId;
 
   // Realtime collaboration (Yjs over Nostr) on a shared document. Starts only
@@ -525,10 +594,15 @@ export function DocumentEditorController({
   const draftLayout = restoredDraft?.layout ?? DEFAULT_PAGE_LAYOUT;
   const legacyLayout = activeVersion?.legacyLayout;
   const savedLayout =
+    localFile?.layout ??
     (selectedDocumentId ? docLayouts.get(selectedDocumentId) : undefined) ??
     legacyLayout;
-  const initialRawContent = draftContent || initialContent;
-  const initialParsed = parseDocumentContent(initialRawContent);
+  const initialRawContent = localFile ? localFile.raw : draftContent || initialContent;
+  // A body this tab already holds (just saved, or opened before) is used
+  // straight away, so the editor never mounts empty while it downloads.
+  const initialParsed: ReturnType<typeof parseWithKnownBody> = isLocalText
+    ? { kind: "markdown", markdown: initialRawContent, raw: initialRawContent }
+    : parseWithKnownBody(initialRawContent);
   const initialMarkdown =
     initialParsed.kind === "markdown" ? initialParsed.markdown : "";
   // TipTap accepts either a Markdown string (legacy) or a ProseMirror JSON doc.
@@ -564,9 +638,18 @@ export function DocumentEditorController({
     });
   };
   const [mode, setMode] = useState<EditorMode>(
-    isViewOnly || !isDraft ? "preview" : "edit",
+    localFile
+      ? localFile.format === "txt"
+        ? "split"
+        : "edit"
+      : isViewOnly || !isDraft
+        ? "preview"
+        : "edit",
   );
   const [saving, setSaving] = useState(false);
+  // Set synchronously, so effects and a second save see a save in flight
+  // before React re-renders.
+  const savingRef = useRef(false);
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(
     activeVersion ? new Date(activeVersion.event.created_at * 1000) : null,
   );
@@ -643,8 +726,9 @@ export function DocumentEditorController({
     };
   }, []);
 
-  const handleApplyLayout = (next: PageLayout) => {
+  const handleApplyLayout = (changed: PageLayout, before: PageLayout = layout) => {
     setPageSetupOpen(false);
+    const next = withChangedStyles(before, changed);
     if (layoutEquals(next, layout)) return;
     setLayout(next);
   };
@@ -722,6 +806,22 @@ export function DocumentEditorController({
   /** Share button: on a draft, save it first (which navigates and remounts),
    *  then the effect above reopens this dialog on the saved document. */
   const handleShareClick = async () => {
+    if (localFile) {
+      // Only a page of the account can be shared: upload the file as one.
+      if (!user) {
+        await loginModal();
+        return;
+      }
+      const snapshot = localSnapshot();
+      if (!snapshot) return;
+      setToast({ open: true, message: "Uploading this file to your account to share it…", severity: "success" });
+      try {
+        await localFile.share(snapshot);
+      } catch (err) {
+        setToast({ open: true, message: err instanceof Error ? err.message : String(err), severity: "error" });
+      }
+      return;
+    }
     if (!isDraft) {
       setShareOpen(true);
       return;
@@ -832,7 +932,7 @@ export function DocumentEditorController({
     rect: DOMRect;
   } | null>(null);
 
-  const { servers: blossomServers } = useBlossomServers();
+  const { servers: blossomServers, requireUploadServers } = useBlossomServers();
 
   // Each in-flight upload gets a unique entry so multiple concurrent uploads
   // are all visible and the button stays disabled until all finish.
@@ -856,20 +956,48 @@ export function DocumentEditorController({
         }
       : undefined,
   );
-  const bodyManifestRef = useRef<BodyManifest | undefined>(
-    initialParsed.kind === "rich" ? initialParsed.bodyManifest : undefined,
-  );
-  const blossomKeyRef = useRef<string | undefined>(
-    initialParsed.kind === "rich" ? initialParsed.blossomKey : undefined,
-  );
+  // The newest version of each page this tab signed, by page address. The
+  // version list fills in asynchronously, so a save right after another one
+  // would otherwise not see its own previous version yet.
+  const ownSignedRef = useRef(new Map<string, { content: string; createdAt: number }>());
   const lastSavedDocRef = useRef<string>(
     initialParsed.kind === "rich" && initialParsed.doc
       ? JSON.stringify(initialParsed.doc)
       : "",
   );
   const [hydratingBody, setHydratingBody] = useState(
-    initialParsed.kind === "rich" && !!initialParsed.bodyManifest,
+    initialParsed.kind === "rich" &&
+      !!initialParsed.bodyManifest &&
+      !initialParsed.doc,
   );
+  // The page body on Blossom couldn't be downloaded. The editor then holds an
+  // empty placeholder, so editing and saving stay blocked until it loads:
+  // saving would replace the real page with that placeholder.
+  const [bodyLoadError, setBodyLoadError] = useState<string | null>(null);
+  const [bodyLoadAttempt, setBodyLoadAttempt] = useState(0);
+  const bodyBlocked = hydratingBody || !!bodyLoadError;
+  const bodyLoadHost = (() => {
+    const src = initialParsed.kind === "rich" ? initialParsed.bodyManifest?.chunks[0]?.src : undefined;
+    try {
+      return src ? new URL(src).host : "";
+    } catch {
+      return "";
+    }
+  })();
+  const bodyBlockedRef = useRef(bodyBlocked);
+  bodyBlockedRef.current = bodyBlocked;
+  // Parts downloaded so far while a big page loads, for the loading notice.
+  const [bodyLoadProgress, setBodyLoadProgress] = useState<{ done: number; total: number } | null>(null);
+  // Another device saved this page while this one had unsaved typing. Holds
+  // that version's content until the user loads it or keeps their own;
+  // autosave waits meanwhile so it doesn't silently replace their changes.
+  const [remoteChange, setRemoteChange] = useState<string | null>(null);
+  const remoteChangeRef = useRef<string | null>(null);
+  remoteChangeRef.current = remoteChange;
+  // Which document's body has been loaded into this editor. Later versions of
+  // the same document arrive through the resync effect, which checks for
+  // unsaved typing; the first load must not run again for them.
+  const hydratedDocRef = useRef<string | null>(null);
   // Always-current markdown projection — avoids stale closures in effects/save
   const mdRef = useRef<string>(initialMarkdown);
   const editorRef = useRef<Editor | null>(null);
@@ -948,6 +1076,18 @@ export function DocumentEditorController({
       cancelled = true;
     };
   }, [selectedDocumentId, viewKey, relays, layout, docLayouts]);
+
+  /* ── A file on this computer (desktop app) ─────────────── */
+  const localFileRef = useRef(localFile);
+  localFileRef.current = localFile;
+  const [localEdited, setLocalEdited] = useState(!!localFile?.recovered);
+  // Bumped on every edit: formatting changes may leave the Markdown as it was.
+  const [localTick, setLocalTick] = useState(0);
+  // The Markdown text the visual editor was loaded from: what it didn't
+  // change keeps that text.
+  const localBaseRef = useRef(localFile?.raw ?? "");
+  const localSavedRef = useRef(localFile?.savedRaw ?? "");
+  const localReadyRef = useRef(false);
 
   // Always-current upload function — avoids stale closures in editorProps handlers
   const uploadFileRef = useRef<(file: File) => Promise<void>>(async () => { });
@@ -1077,13 +1217,19 @@ Date: ${date} · Mood: ____
       AlignableParagraph,
       AlignableHeading,
       TextStyle,
-      FontFamily,
+      DocumentFontFamily,
       // FontFamily/FontSize back the toolbar's selection pickers; document-wide
       // typography lives in the kind-34579 layout metadata. Inline LineHeight
       // is not exposed but stays registered so older documents round-trip.
-      FontSize,
+      DocumentFontSize,
       LineHeight,
       MarkdownColor,
+      // Word highlight/shading and super/subscript, shown on imported text.
+      BackgroundColor,
+      VerticalAlign,
+      OoxmlDocAttrs,
+      // Keep with next, keep lines together, page break before, widow control.
+      ParagraphFlowExtension,
       TextAlign.configure({ types: ["heading", "paragraph"] }),
       // html: true so <encrypted-file> tags round-trip through markdown storage.
       // transformPastedText: plain-text clipboard content (no text/html, e.g.
@@ -1110,8 +1256,10 @@ Date: ${date} · Mood: ____
       Columns,
       Column,
       OoxmlBlock,
+      OoxmlInline,
       OoxmlImage,
       Page,
+      Pagination,
       PageHeaderFooter,
       // Band content (three-column rows, page fields, source info) lives in
       // this document as children of the header/footer nodes.
@@ -1370,6 +1518,7 @@ Date: ${date} · Mood: ____
       const newMd = getEditorMarkdown(editor);
       mdRef.current = newMd;
       setMd(newMd);
+      if (localFileRef.current) setLocalTick((tick) => tick + 1);
       if (modeRef.current !== "edit") {
         // Remote-driven change while in preview: the user made no local edit, so
         // don't flag the document as having unsaved changes (or block navigation).
@@ -1434,6 +1583,19 @@ Date: ${date} · Mood: ____
     if (!editor || initialProjectionLoadedRef.current) return;
     initialProjectionLoadedRef.current = true;
     const markdown = getEditorMarkdown(editor);
+    if (isLocalText) {
+      // The file's own text stays what is saved. If the visual editor can't
+      // show all of it (pictures, HTML, tables with alignment…), edit the text.
+      if (localFile?.format === "md" && !sameMarkdown(initialMarkdown, markdown)) {
+        setMode("split");
+        setToast({
+          open: true,
+          message: "Opened as Markdown source: the visual editor can't keep everything in this file.",
+          severity: "success",
+        });
+      }
+      return;
+    }
     mdRef.current = markdown;
     setMd(markdown);
     if (!lastSavedMdRef.current) lastSavedMdRef.current = markdown;
@@ -1449,24 +1611,45 @@ Date: ${date} · Mood: ____
             ...(parsed.packageRef ? { packageRef: parsed.packageRef } : {}),
           }
         : undefined;
-    bodyManifestRef.current =
-      parsed.kind === "rich" ? parsed.bodyManifest : undefined;
-    blossomKeyRef.current =
-      parsed.kind === "rich" ? parsed.blossomKey : undefined;
   }, [activeVersion?.event.id]);
 
   /* ── Hydrate a chunked body from Blossom ───────────────── */
   const initialBodyManifest =
-    initialParsed.kind === "rich" ? initialParsed.bodyManifest : undefined;
+    initialParsed.kind === "rich" && !initialParsed.doc
+      ? initialParsed.bodyManifest
+      : undefined;
   const initialBodyManifestKey = initialBodyManifest ? initialRawContent : "";
   useEffect(() => {
-    if (!editor || !initialBodyManifestKey) return;
+    if (!editor) return;
+    const docKey = selectedDocumentId ?? "";
+    if (!initialBodyManifestKey) {
+      // The body came with the content (inline, or already held by this
+      // tab): it is loaded.
+      if (initialRawContent) hydratedDocRef.current = docKey;
+      return;
+    }
+    // This tab's own save: the editor already shows exactly this body.
+    if (lastSavedContentRef.current === initialRawContent && lastSavedDocRef.current) {
+      hydratedDocRef.current = docKey;
+      setHydratingBody(false);
+      return;
+    }
+    // Already loaded: a newer version is a remote update, which the resync
+    // effect applies only when there is no unsaved typing to lose.
+    if (hydratedDocRef.current === docKey) return;
     let cancelled = false;
     setHydratingBody(true);
+    setBodyLoadError(null);
+    setBodyLoadProgress(null);
     (async () => {
       try {
-        const resolved = await resolveRichDocument(initialRawContent);
-        if (cancelled || resolved.kind !== "rich" || !resolved.doc) return;
+        const resolved = await resolveRichDocument(initialRawContent, (done, total) => {
+          if (!cancelled) setBodyLoadProgress({ done, total });
+        });
+        if (cancelled) return;
+        if (resolved.kind !== "rich" || !resolved.doc) {
+          throw new Error("The stored page has no content");
+        }
         editor.commands.setContent(
           layout.canvasType === "page" ? wrapInPages(resolved.doc) : resolved.doc,
           { emitUpdate: false },
@@ -1477,10 +1660,18 @@ Date: ${date} · Mood: ____
         lastSavedMdRef.current = markdown;
         lastSavedContentRef.current = initialRawContent;
         lastSavedDocRef.current = JSON.stringify(resolved.doc);
-        bodyManifestRef.current = resolved.bodyManifest;
-        blossomKeyRef.current = resolved.blossomKey;
+        hydratedDocRef.current = docKey;
       } catch (err) {
         console.error("Could not load page body:", err);
+        if (!cancelled) {
+          setBodyLoadError(
+            typeof navigator !== "undefined" && navigator.onLine === false
+              ? "You're offline. It will load by itself once you're back online."
+              : err instanceof BlobDownloadError && err.missing
+                ? "The storage server no longer has part of it."
+                : "The storage server didn't send it. It may be busy or down for a moment.",
+          );
+        }
       } finally {
         if (!cancelled) setHydratingBody(false);
       }
@@ -1488,7 +1679,24 @@ Date: ${date} · Mood: ____
     return () => {
       cancelled = true;
     };
-  }, [editor, initialBodyManifestKey, initialRawContent]);
+  }, [editor, initialBodyManifestKey, initialRawContent, bodyLoadAttempt]);
+
+  // After a failed load, try again by itself when the connection comes back
+  // or the user returns to this tab; the Retry button covers the rest.
+  useEffect(() => {
+    if (!bodyLoadError) return;
+    const retry = () => {
+      if (document.visibilityState === "hidden") return;
+      setBodyLoadError(null);
+      setBodyLoadAttempt((attempt) => attempt + 1);
+    };
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => {
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [bodyLoadError]);
 
   /* ── Header/footer: shown from the document, editable in place ─── */
   // Values for title / author fields in headers and footers.
@@ -1506,8 +1714,8 @@ Date: ${date} · Mood: ____
         e
           ? {
               sections: bandsFromEditorDoc(e.state.doc),
-              pageCount: pageCountOf(e.state.doc),
-              starts: pageSectionStarts(e.state.doc),
+              pageCount: pageCountOf(e.state.doc, sheetGapCounts(e.state)),
+              starts: pageSectionStarts(e.state.doc, sheetGapCounts(e.state)),
             }
           : null,
     }) ?? { sections: [] as SectionBands, pageCount: 1, starts: [null] as unknown[] };
@@ -1670,7 +1878,9 @@ Date: ${date} · Mood: ____
       }
     }
     if (editor && tr?.docChanged) editor.view.dispatch(tr);
-    handleApplyLayout(base);
+    // As the dialog showed it, so only what was changed there counts.
+    const shown = pageSetupLayout(layout);
+    if (!layoutEquals(base, shown)) handleApplyLayout(base, shown);
     setPageSetupOpen(false);
   };
 
@@ -1689,11 +1899,72 @@ Date: ${date} · Mood: ____
     }
   }, [layout.canvasType, editor]);
 
+  /* ── A file on this computer: what would be saved, and keeping it safe ── */
+  const localSnapshot = (): LocalSnapshot | null => {
+    if (!localFile || !editor) return null;
+    if (isLocalText) {
+      const markdown =
+        modeRef.current === "edit"
+          ? mergeMarkdown(localBaseRef.current, getEditorMarkdown(editor))
+          : mdRef.current;
+      return { markdown, layout };
+    }
+    const json = editor.getJSON();
+    return {
+      doc: layout.canvasType === "page" ? unwrapPages(json) : json,
+      markdown: getEditorMarkdown(editor),
+      layout,
+    };
+  };
+  const localSnapshotRef = useRef(localSnapshot);
+  localSnapshotRef.current = localSnapshot;
+  const localChanged = (snapshot: LocalSnapshot) =>
+    snapshot.doc
+      ? JSON.stringify(snapshot.doc) !== lastSavedDocRef.current ||
+        !layoutEquals(snapshot.layout, lastSavedLayoutRef.current)
+      : snapshot.markdown !== localSavedRef.current;
+  /** Compares with the file and keeps a recovery copy of what isn't in it. */
+  const keepLocalEditsRef = useRef<() => void>(() => {});
+  keepLocalEditsRef.current = () => {
+    const snapshot = localReadyRef.current ? localSnapshot() : null;
+    if (!snapshot || !localFile) return;
+    const changed = localChanged(snapshot);
+    setLocalEdited(changed);
+    localFile.keep(changed ? snapshot : null);
+  };
+  useEffect(() => {
+    if (!localFile || !editor || localReadyRef.current) return;
+    // After the page sheets above are in place.
+    const timer = setTimeout(() => {
+      const snapshot = localSnapshotRef.current();
+      if (!snapshot) return;
+      localReadyRef.current = true;
+      if (localFile.recovered) return;
+      lastSavedDocRef.current = JSON.stringify(snapshot.doc);
+      localFile.onReady(isLocalText ? { ...snapshot, markdown: localFile.savedRaw } : snapshot);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [localFile, editor, isLocalText]);
+  useEffect(() => {
+    if (!localFile || !localReadyRef.current) return;
+    const timer = setTimeout(() => keepLocalEditsRef.current(), 600);
+    return () => clearTimeout(timer);
+  }, [localFile, localTick, md, layout, mode]);
+  useEffect(() => {
+    if (!localFile) return;
+    const stop = beforeAppClose(async () => keepLocalEditsRef.current());
+    return () => {
+      stop();
+      keepLocalEditsRef.current();
+    };
+  }, [localFile]);
+
   /* ── Persist the in-progress draft ───────────────────────── */
   // A draft has no address until it is saved, so it lives only in component
   // state. Stash it (debounced) so the account-subtree remount on login/logout
   // doesn't discard it. Cleared as soon as the page is saved or emptied.
   useEffect(() => {
+    if (localFile) return;
     if (!isDraft || !md.trim()) {
       clearDraft();
       return;
@@ -1712,7 +1983,7 @@ Date: ${date} · Mood: ____
       300,
     );
     return () => clearTimeout(timer);
-  }, [isDraft, md, draftLocalOnly, isRichDocument, editor, layout]);
+  }, [isDraft, md, draftLocalOnly, isRichDocument, editor, layout, localFile]);
 
   /* ── Seed a fresh Yjs doc from the existing snapshot ───── */
   // A brand-new collab session's Y.Doc starts empty and the Collaboration
@@ -1831,8 +2102,11 @@ Date: ${date} · Mood: ____
   /* ── Lock the editor during preview/review ────────────── */
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(mode !== "preview" && !proofreadReview && !isCollabConnecting, false);
-  }, [mode, editor, proofreadReview, isCollabConnecting]);
+    editor.setEditable(
+      mode !== "preview" && !proofreadReview && !isCollabConnecting && !bodyBlocked,
+      false,
+    );
+  }, [mode, editor, proofreadReview, isCollabConnecting, bodyBlocked]);
 
   /* ── Sync split-mode Markdown when returning to edit ──── */
   useEffect(() => {
@@ -1852,6 +2126,7 @@ Date: ${date} · Mood: ____
     const nextContent = isRichDocument
       ? parseMarkdownDocument(editor, mdRef.current).toJSON()
       : mdRef.current;
+    if (isLocalText) localBaseRef.current = mdRef.current;
     editor.commands.setContent(
       typeof nextContent !== "string" && layout.canvasType === "page"
         ? wrapInPages(nextContent)
@@ -2029,15 +2304,17 @@ Date: ${date} · Mood: ____
   const handleSaveRef = useRef<(silent?: boolean) => Promise<boolean>>(
     async () => true,
   );
+  const saveToComputerRef = useRef<() => Promise<unknown>>(async () => {});
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && focusMode && focusAnimation !== "exit") {
         handleToggleFocusMode();
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        handleSaveRef.current();
+        if (e.shiftKey && isDesktopApp()) void saveToComputerRef.current();
+        else handleSaveRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -2045,11 +2322,13 @@ Date: ${date} · Mood: ____
   }, [focusMode, focusAnimation, handleToggleFocusMode]);
 
   /* ── Warn on browser close / refresh ───────────────────── */
-  const hasUnsavedChanges =
+  const hasUnsavedChanges = localFile ? localEdited :
     md !== lastSavedMdRef.current ||
     !layoutEquals(layout, lastSavedLayoutRef.current);
 
   useEffect(() => {
+    // The desktop app keeps unsaved edits itself (recovery copies, drafts).
+    if (isDesktopApp()) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (hasUnsavedChanges) e.preventDefault();
     };
@@ -2068,6 +2347,8 @@ Date: ${date} · Mood: ____
   // render and still block.
   const blocker = useBlocker(
     () =>
+      // Unsaved edits to a file are kept and come back with it.
+      localFile ? false :
       mdRef.current !== lastSavedMdRef.current ||
       !layoutEquals(layout, lastSavedLayoutRef.current),
   );
@@ -2093,10 +2374,12 @@ Date: ${date} · Mood: ____
     const armedDocId = selectedDocIdRef.current;
 
     const timer = setTimeout(() => {
+      if (localFileRef.current) return;    // files are saved when asked
       if (isDraftRef.current) return;      // never auto-create new documents
       if (isViewOnlyRef.current) return;   // never save read-only views
       if (!mdRef.current.trim()) return;   // don't save blank content
       if (selectedDocIdRef.current !== armedDocId) return; // doc switched — abort
+      if (remoteChangeRef.current) return; // the user hasn't chosen which version to keep
       if (isCollabDocRef.current) {
         // A partitioned/stale collab client shouldn't snapshot a regressed view
         // over the others' work: only save when recently sync-stepped (kept fresh
@@ -2111,7 +2394,59 @@ Date: ${date} · Mood: ____
     }, AUTO_SAVE_DELAY_MS);
 
     return () => clearTimeout(timer);
-  }, [md, layout]);
+  }, [md, layout, remoteChange]);
+
+  /** Show another device's version of this page, replacing the editor's content. */
+  // Set in an effect (not during render) because it writes the editor's refs.
+  const applyRemoteContentRef = useRef<(parsed: ParsedDocumentContent, content: string) => void>(
+    () => {},
+  );
+  useEffect(() => {
+    applyRemoteContentRef.current = (parsed: ParsedDocumentContent, content: string) => {
+      if (!editor) return;
+      const { from, to } = editor.state.selection;
+      if (parsed.kind === "rich") {
+        if (!parsed.doc) return;
+        editor.commands.setContent(
+          layout.canvasType === "page" ? wrapInPages(parsed.doc) : parsed.doc,
+          { emitUpdate: false },
+        );
+        lastSavedDocRef.current = JSON.stringify(parsed.doc);
+      } else {
+        editor.commands.setContent(parsed.markdown, { emitUpdate: false });
+        lastSavedDocRef.current = "";
+      }
+      const markdown = getEditorMarkdown(editor);
+      mdRef.current = markdown;
+      setMd(markdown);
+      lastSavedMdRef.current = markdown;
+      lastSavedContentRef.current = content;
+      // Restore cursor, clamped to new doc length in case content shrank
+      const docSize = editor.state.doc.content.size;
+      editor.commands.setTextSelection({
+        from: Math.min(from, docSize),
+        to: Math.min(to, docSize),
+      });
+      setWordCount(editor.storage.characterCount.words());
+      setCharCount(editor.storage.characterCount.characters());
+      setRemoteChange(null);
+    };
+  });
+
+  const loadRemoteChange = async () => {
+    const content = remoteChange;
+    if (!content) return;
+    try {
+      applyRemoteContentRef.current(await resolveRichDocument(content), content);
+    } catch (err) {
+      console.error("Could not load the other version:", err);
+      setToast({
+        open: true,
+        message: "Couldn't load the other device's version. Try again in a moment.",
+        severity: "error",
+      });
+    }
+  };
 
   /* ── Resync when active version changes (relay updates) ── */
   useEffect(() => {
@@ -2124,41 +2459,28 @@ Date: ${date} · Mood: ____
     // Markdown snapshot.
     if (isCollabDocRef.current) return;
     if (!activeVersion) return;
-    // Never clobber unsaved changes the user is currently editing
-    if (mdRef.current !== lastSavedMdRef.current) return;
     const content = activeVersion.decryptedContent ?? "";
+    // This tab's own save coming back: the editor already shows it, and
+    // re-applying a big page would freeze the editor for nothing.
+    if (content === lastSavedContentRef.current) return;
+    // Never clobber unsaved changes: tell the user instead, so they choose.
+    if (mdRef.current !== lastSavedMdRef.current) {
+      setRemoteChange(content);
+      return;
+    }
     let cancelled = false;
     (async () => {
       try {
         const parsed = await resolveRichDocument(content);
         if (cancelled || !editor) return;
-        const { from, to } = editor.state.selection;
-        if (parsed.kind === "rich") {
-          if (!parsed.doc) return;
-          editor.commands.setContent(
-            layout.canvasType === "page" ? wrapInPages(parsed.doc) : parsed.doc,
-            { emitUpdate: false },
-          );
-          lastSavedDocRef.current = JSON.stringify(parsed.doc);
-          bodyManifestRef.current = parsed.bodyManifest;
-          blossomKeyRef.current = parsed.blossomKey;
-        } else {
-          editor.commands.setContent(parsed.markdown, { emitUpdate: false });
-          lastSavedDocRef.current = "";
+        // The download can take seconds. Typing (or a save) during it wins:
+        // applying the remote version now would wipe it, so the user is
+        // asked instead.
+        if (savingRef.current || mdRef.current !== lastSavedMdRef.current) {
+          if (content !== lastSavedContentRef.current) setRemoteChange(content);
+          return;
         }
-        const markdown = getEditorMarkdown(editor);
-        mdRef.current = markdown;
-        setMd(markdown);
-        lastSavedMdRef.current = markdown;
-        lastSavedContentRef.current = content;
-        // Restore cursor, clamped to new doc length in case content shrank
-        const docSize = editor.state.doc.content.size;
-        editor.commands.setTextSelection({
-          from: Math.min(from, docSize),
-          to: Math.min(to, docSize),
-        });
-        setWordCount(editor.storage.characterCount.words());
-        setCharCount(editor.storage.characterCount.characters());
+        applyRemoteContentRef.current(parsed, content);
       } catch (err) {
         console.error("Could not resync page body:", err);
       }
@@ -2170,23 +2492,74 @@ Date: ${date} · Mood: ____
 
   /* ── File upload ───────────────────────────────────────── */
 
+  /** Into a Word file, pictures go as part of it: nothing is uploaded. */
+  const insertIntoLocalFile = async (file: File) => {
+    if (!localFile || !editor) return;
+    if (localFile.format !== "docx" || !file.type.startsWith("image/")) {
+      setToast({
+        open: true,
+        message:
+          localFile.format === "docx"
+            ? "Only pictures can be added to a Word file."
+            : "Text files can't hold attachments.",
+        severity: "error",
+      });
+      return;
+    }
+    const src = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    const size = await new Promise<{ width: number; height: number } | null>((resolve) => {
+      const image = new Image();
+      image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
+      image.onerror = () => resolve(null);
+      image.src = src;
+    });
+    const scale = size ? Math.min(1, 600 / size.width) : 1;
+    editor
+      .chain()
+      .setTextSelection(editor.state.selection.to)
+      .insertContent({
+        type: "ooxmlImage",
+        attrs: {
+          src,
+          filename: file.name,
+          mimeType: file.type,
+          ...(size ? { width: Math.round(size.width * scale), height: Math.round(size.height * scale) } : {}),
+        },
+      })
+      .run();
+  };
+
   const handleFileUpload = async (file: File) => {
+    if (localFile) return insertIntoLocalFile(file);
     // Into the header/footer band being edited (a logo), else the body.
     const target = formattingEditor ?? editor;
     if (!target) return;
 
-    if (blossomServers.length === 0) {
-      setToast({ open: true, message: "No blossom servers configured", severity: "error" });
+    let uploadServers: string[];
+    try {
+      uploadServers = await requireUploadServers();
+    } catch (err) {
+      setToast({
+        open: true,
+        message: err instanceof Error ? err.message : "Choose a storage server first",
+        severity: "error",
+      });
       return;
     }
 
-    const uploadId = Math.random().toString(36).slice(2);
+    const uploadId = crypto.randomUUID();
     setUploadQueue((q) => [...q, { id: uploadId, filename: file.name }]);
 
     try {
+      // Segmented (Drive's format): a big video can play before it's all downloaded.
       const { encryptedData, decryptionKey, decryptionNonce, x } =
-        await encryptFile(file);
-      const url = await uploadToBlossom(blossomServers, encryptedData, x);
+        await encryptFileSegmented(file);
+      const url = await uploadToBlossom(uploadServers, encryptedData, x);
 
       // Move cursor to end of current selection first — prevents replacing a
       // selected file node when the user uploads another while one is selected.
@@ -2220,6 +2593,16 @@ Date: ${date} · Mood: ____
   // Keep ref current so paste/drop handlers always call the latest version
   uploadFileRef.current = handleFileUpload;
 
+  // Desktop: pictures and other files dropped on the window arrive as files
+  // from the system, not as a drop on the editor.
+  useEffect(
+    () =>
+      onDroppedAttachment((file) => {
+        if (!isViewOnlyRef.current) void uploadFileRef.current(file);
+      }),
+    [],
+  );
+
   /* ── Save helpers ──────────────────────────────────────── */
 
   const saveSnapshotWithAddress = async (
@@ -2227,6 +2610,8 @@ Date: ${date} · Mood: ____
     content: string,
     localOnly = false,
     kind: number = documentKind,
+    /** The stored version this one replaces; its unused blobs are released. */
+    replaces?: string,
   ) => {
     const dTag = address.split(":")?.[2];
     // v2: the content event's `a` tag is the capability-derived room (not the
@@ -2286,6 +2671,11 @@ Date: ${date} · Mood: ____
       });
     }
 
+    ownSignedRef.current.set(address, { content, createdAt: stored.created_at });
+    // Blobs only the replaced version used are deleted once a relay has this
+    // one (queued now, so an offline save finishes the cleanup later).
+    if (!localOnly) queueReplacedBlobs(address, replaces, content, stored.created_at);
+
     // 1. Update React state (in-memory, for immediate UI). v2 group versions are
     //    keyed by the root address so every author lands under one document.
     addDocument(
@@ -2306,7 +2696,7 @@ Date: ${date} · Mood: ____
       viewKey: viewKey ?? undefined,
       editKey: editKey ?? undefined,
       pendingBroadcast: !localOnly,
-      savedAt: Date.now(),
+      savedAt: now(),
       localOnly: localOnly || undefined,
       lastEventCreatedAt: stored.created_at,
     });
@@ -2316,6 +2706,7 @@ Date: ${date} · Mood: ____
       try {
         await publishEvent(stored, relays);
         await markBroadcast(address);
+        confirmPublished(address, stored.created_at);
         markLocalOnly(address, false);
       } catch (err) {
         console.warn("Relay broadcast failed (saved locally):", err);
@@ -2359,8 +2750,21 @@ Date: ${date} · Mood: ____
     return dTag;
   };
 
-  const saveExistingDocument = async (address: string, content: string) => {
-    await saveSnapshotWithAddress(address, content, isLocalOnly, documentKind);
+  const saveExistingDocument = async (address: string, content: string, replaces?: string) => {
+    await saveSnapshotWithAddress(address, content, isLocalOnly, documentKind, replaces);
+  };
+
+  /** This author's newest stored version of a page, as stored content. */
+  const ownPreviousContent = (address: string): string | undefined => {
+    const me = editKey ? getPublicKey(hexToBytes(editKey)) : user?.pubkey;
+    if (!me) return undefined;
+    const listed = documents
+      .get(address)
+      ?.versions.filter((version) => version.event.pubkey === me && version.decryptedContent)
+      .at(-1);
+    const signed = ownSignedRef.current.get(address);
+    if (signed && (!listed || signed.createdAt >= listed.event.created_at)) return signed.content;
+    return listed?.decryptedContent;
   };
 
   /**
@@ -2420,6 +2824,8 @@ Date: ${date} · Mood: ____
       }
     }
     removeDocument(legacyAddress);
+    // The upgraded page writes its own Word copy.
+    if (isDesktopApp()) void removeFolderCopy(legacyAddress);
     removeLocalEvent(legacyAddress).catch(() => {});
   };
 
@@ -2443,8 +2849,38 @@ Date: ${date} · Mood: ____
     }
   };
 
+  const saveLocalFile = async (): Promise<boolean> => {
+    const snapshot = localSnapshot();
+    if (!localFile || !snapshot) return false;
+    setSaving(true);
+    try {
+      if (!(await localFile.save(snapshot))) return false;
+      localSavedRef.current = snapshot.markdown;
+      localBaseRef.current = snapshot.markdown;
+      lastSavedDocRef.current = JSON.stringify(snapshot.doc);
+      lastSavedLayoutRef.current = snapshot.layout;
+      // Edits made while it was being written are still unsaved.
+      keepLocalEditsRef.current();
+      setLastSavedAt(new Date());
+      setWasAutoSaved(false);
+      setToast({ open: true, message: `Saved to ${localFile.name}`, severity: "success" });
+      return true;
+    } catch (err) {
+      console.error("Could not save the file:", err);
+      setToast({
+        open: true,
+        message: `Could not save ${localFile.name}: ${err instanceof Error ? err.message : String(err)}`,
+        severity: "error",
+      });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSave = async (silent = false): Promise<boolean> => {
-    if (saving || hydratingBody) return false;
+    if (saving || savingRef.current || bodyBlockedRef.current) return false;
+    if (localFile) return saveLocalFile();
 
     // In WYSIWYG mode, read from editor (avoids stale React state).
     // In split/preview mode, mdRef is updated by the textarea onChange.
@@ -2502,38 +2938,52 @@ Date: ${date} · Mood: ____
     if (!docChanged && !layoutChanged) return true;
 
     setSaving(true);
+    savingRef.current = true;
+    // The document as it is now; typing during the upload changes it.
+    const docAtSave = editor?.state.doc;
     const prevSavedMd = lastSavedMdRef.current;
     const prevSavedContent = lastSavedContentRef.current;
     const prevSavedDoc = lastSavedDocRef.current;
-    const prevSavedManifest = bodyManifestRef.current;
-    const prevBlossomKey = blossomKeyRef.current;
     const prevSavedLayout = lastSavedLayoutRef.current;
     let contentToSave = lastSavedContentRef.current;
+    // The version this save replaces on the relays: this author's own newest
+    // one. Its unchanged parts are reused, and the rest are deleted once the
+    // new version is published. A new page or an upgraded legacy page
+    // replaces nothing.
+    const replaces =
+      isDraft || upgradeAddress ? undefined : ownPreviousContent(selectedDocumentId!);
+    const replacedParsed = replaces ? parseDocumentContent(replaces) : undefined;
 
     try {
       if (writesRich && docToSave) {
         const prepared = await prepareRichDocumentForStorage(docToSave, {
           ooxml: sourcePackageRef.current,
           servers: blossomServers,
+          requireServers: requireUploadServers,
           localOnly: isLocalOnly || (isDraft && draftLocalOnly),
-          previous: bodyManifestRef.current,
-          blossomKey: blossomKeyRef.current,
+          previous: replacedParsed?.kind === "rich" ? replacedParsed.bodyManifest : undefined,
+          blossomKey: replacedParsed?.kind === "rich" ? replacedParsed.blossomKey : undefined,
         });
         contentToSave = prepared.content;
-        bodyManifestRef.current = prepared.bodyManifest;
-        blossomKeyRef.current = prepared.blossomKey;
         lastSavedDocRef.current = JSON.stringify(docToSave);
       } else if (!writesRich) {
         contentToSave = mdToSave;
       }
 
       lastSavedMdRef.current = mdToSave; // update before navigate() fires in saveNewDocument
-      // mdToSave is read fresh from the editor; mdRef can lag behind edits made
-      // without an update event (e.g. wrapping into page sheets), which would
-      // leave a just-saved page looking dirty and block the navigation.
-      if (mdRef.current !== mdToSave) {
-        mdRef.current = mdToSave;
-        setMd(mdToSave);
+      if (mode === "edit" && editor) {
+        // An upload can take seconds. If the user typed meanwhile, keep the
+        // editor's current text as unsaved (so autosave and the leave-page
+        // warning still see it) instead of resetting to what was saved.
+        // Otherwise sync mdRef, which can lag behind edits made without an
+        // update event (e.g. wrapping into page sheets) and would leave a
+        // just-saved page looking dirty and block the navigation.
+        const current =
+          editor.state.doc === docAtSave ? mdToSave : getEditorMarkdown(editor);
+        if (mdRef.current !== current) {
+          mdRef.current = current;
+          setMd(current);
+        }
       }
       lastSavedContentRef.current = contentToSave;
       // The navigation below is synchronous with the save; mark both saved now so
@@ -2550,11 +3000,13 @@ Date: ${date} · Mood: ____
           saveLayout,
         );
       } else {
-        if (docChanged) await saveExistingDocument(selectedDocumentId!, contentToSave);
+        if (docChanged) await saveExistingDocument(selectedDocumentId!, contentToSave, replaces);
         if (layoutChanged) await setDocLayout(selectedDocumentId!, saveLayout);
       }
       setLastSavedAt(new Date());
       setWasAutoSaved(silent);
+      // A manual save is the user choosing to keep their version.
+      setRemoteChange((pending) => (!silent || pending === contentToSave ? null : pending));
       if (!silent) {
         setToast({ open: true, message: "Saved", severity: "success" });
       }
@@ -2577,8 +3029,6 @@ Date: ${date} · Mood: ____
       lastSavedMdRef.current = prevSavedMd; // restore so unsaved indicator reappears
       lastSavedContentRef.current = prevSavedContent;
       lastSavedDocRef.current = prevSavedDoc;
-      bodyManifestRef.current = prevSavedManifest;
-      blossomKeyRef.current = prevBlossomKey;
       lastSavedLayoutRef.current = prevSavedLayout;
       console.error("Save failed:", err);
       setToast({
@@ -2591,6 +3041,7 @@ Date: ${date} · Mood: ____
       });
       return false;
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -2599,19 +3050,24 @@ Date: ${date} · Mood: ____
   // and auto-save timer always call the current version without going stale.
   handleSaveRef.current = handleSave;
 
+  // Desktop: closing the window saves the open page first (a draft is kept as
+  // a draft, a file's edits as a recovery copy).
+  const saveOnCloseRef = useRef<() => Promise<unknown>>(async () => {});
+  saveOnCloseRef.current = async () => {
+    if (localFile || isDraft || isViewOnly || isCollabConnecting || !hasUnsavedChanges) return;
+    if (!mdRef.current.trim()) return;
+    await handleSave(true);
+  };
+  useEffect(() => beforeAppClose(() => saveOnCloseRef.current()), []);
+
   const handleDelete = async (skipPrompt = false) => {
     if (isDraft) return;
 
     const address = selectedDocumentId!;
 
     if (skipPrompt) {
-      await deleteEvent({
-        address,
-        relays,
-        reason: "User requested deletion",
-        eventIds: history?.versions.map((v) => v.event.id) ?? [],
-      });
-      removeDocument(address);
+      await deleteDocument(address, { localOnly: false });
+      forgetDeletedPage(address);
       removeLocalEvent(address).catch(() => { });
       navigate("/");
       return;
@@ -2627,6 +3083,7 @@ Date: ${date} · Mood: ____
   /* ── Export helpers ──────────────────────────────────────── */
 
   const getDocTitle = () => {
+    if (localFile) return localFile.name.replace(/\.[^.]+$/, "");
     return heuristicTitle(mdRef.current, 60) || "Untitled";
   };
 
@@ -2649,40 +3106,133 @@ Date: ${date} · Mood: ____
     void exportAsPdf(editor.getHTML(), getDocTitle(), layout, { bands: sectionBands, ...bandFieldContext });
   };
 
-  const handleExportDoc = async () => {
-    if (!editor) return;
-    const source = sourcePackageRef.current;
-    let packageBase64: string | undefined;
+  /** The page as a Word file: in its original package if it came from one. */
+  const docxBlob = async (): Promise<Blob> => {
+    if (!editor) throw new Error("The page isn't loaded yet.");
+    let packageBase64: string | undefined = localFile?.packageBase64;
     try {
-      packageBase64 = await resolveOoxmlPackageBase64(source);
+      packageBase64 ??= await resolveOoxmlPackageBase64(sourcePackageRef.current);
     } catch (err) {
       console.warn("Could not load the original DOCX package:", err);
     }
     if (packageBase64) {
       try {
-        const blob = await richDocumentToDocxBlob(
+        return await richDocumentToDocxBlob(
           packageBase64,
           layout.canvasType === "page"
             ? unwrapPages(editor.getJSON())
             : editor.getJSON(),
           layout,
         );
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.download = `${getDocTitle()}.docx`;
-        document.body.appendChild(anchor);
-        anchor.click();
-        setTimeout(() => {
-          document.body.removeChild(anchor);
-          URL.revokeObjectURL(url);
-        }, 100);
-        return;
       } catch (err) {
         console.warn("OOXML export failed; falling back to HTML->DOCX:", err);
       }
     }
-    void exportAsDocx(editor.getHTML(), getDocTitle(), layout, { bands: sectionBands, ...bandFieldContext });
+    return htmlToDocxBlob(editor.getHTML(), layout, { bands: sectionBands, ...bandFieldContext });
+  };
+
+  const handleExportDoc = async () => {
+    try {
+      await saveFile(`${fileNameFor(getDocTitle())}.docx`, await docxBlob());
+    } catch (err) {
+      console.error("DOCX export failed:", err);
+      setToast({ open: true, message: "Could not export this page.", severity: "error" });
+    }
+  };
+
+  /**
+   * Desktop: saves as a file on this computer. A draft or a file goes on as
+   * that file (like Save As everywhere); a page stays the page.
+   */
+  const handleSaveToComputer = async () => {
+    if (!editor) return;
+    try {
+      const format = localFile?.format ?? "docx";
+      const extensions = localFile ? [format] : ["docx", "md"];
+      const path = await pickSavePath(`${fileNameFor(getDocTitle())}.${format}`, extensions);
+      if (!path) return;
+      const target = formatOf(path);
+      const blob =
+        target === "md" || target === "txt"
+          ? new Blob([localSnapshot()?.markdown ?? getEditorMarkdown(editor)], { type: "text/plain" })
+          : await docxBlob();
+      await writeFileAt(path, blob);
+      if (!target || (!isDraft && !localFile)) {
+        setToast({ open: true, message: "Saved a copy on this computer", severity: "success" });
+        return;
+      }
+      if (localFile) {
+        // The edits are in the new file now; the old one stays as it was.
+        localReadyRef.current = false;
+        localFile.keep(null);
+      } else {
+        lastSavedMdRef.current = mdRef.current;
+        lastSavedLayoutRef.current = layout;
+        clearDraft();
+      }
+      const entry = rememberLocalFile(path);
+      dropRecovery(entry.id);
+      navigate(`/file/${entry.id}`, { state: { opened: now() } });
+    } catch (err) {
+      console.error("Could not save the file:", err);
+      setToast({
+        open: true,
+        message: `Could not save the file: ${err instanceof Error ? err.message : String(err)}`,
+        severity: "error",
+      });
+    }
+  };
+  saveToComputerRef.current = handleSaveToComputer;
+
+  /* ── The Word copy in Documents/Formstr Pages (desktop app) ── */
+  const keepsFolderCopy = isDesktopApp() && isOwner && !!selectedDocumentId && !sharedAsAddress;
+  const folderTitle = keepsFolderCopy
+    ? (selectedDocumentId ? docTitles.get(selectedDocumentId) : undefined) || heuristicTitle(md, 60) || "Untitled"
+    : "";
+  const docxBlobRef = useRef(docxBlob);
+  docxBlobRef.current = docxBlob;
+  useEffect(() => {
+    if (!keepsFolderCopy || !selectedDocumentId || !editor || hydratingBody || hasUnsavedChanges) return;
+    const timer = setTimeout(() => {
+      writeFolderCopy(selectedDocumentId, folderTitle, () => docxBlobRef.current()).catch((err) =>
+        console.warn("Could not write the page's copy:", err),
+      );
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [keepsFolderCopy, selectedDocumentId, editor, hydratingBody, hasUnsavedChanges, folderTitle, lastSavedAt]);
+
+  const [outsideCopy, setOutsideCopy] = useState<FolderCopy | null>(null);
+  useEffect(() => {
+    if (!keepsFolderCopy || !selectedDocumentId) return;
+    const check = () =>
+      void changedFolderCopy(selectedDocumentId).then(setOutsideCopy, () => setOutsideCopy(null));
+    check();
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [keepsFolderCopy, selectedDocumentId]);
+
+  const loadOutsideCopy = async () => {
+    if (!outsideCopy || !selectedDocumentId || !editor) return;
+    try {
+      const opened = await readFileAt(outsideCopy.path);
+      if (!opened) throw new Error("The copy is gone.");
+      const imported = await docxToRichDocument(await opened.file.arrayBuffer());
+      setMode("edit");
+      modeRef.current = "edit";
+      editor.commands.setContent(
+        imported.layout.canvasType === "page" ? wrapInPages(imported.doc) : imported.doc,
+      );
+      setLayout(imported.layout);
+      acceptFolderCopy(selectedDocumentId, opened.stat);
+      setOutsideCopy(null);
+      setToast({ open: true, message: "Changes loaded. Save to keep them in your page.", severity: "success" });
+    } catch (err) {
+      setToast({
+        open: true,
+        message: `Could not load the copy: ${err instanceof Error ? err.message : String(err)}`,
+        severity: "error",
+      });
+    }
   };
 
   const handleFormCreated = (naddr: string, nkeys?: string) => {
@@ -2833,6 +3383,32 @@ Date: ${date} · Mood: ____
         </Box>
       )}
 
+      {outsideCopy && (
+        <Alert
+          severity="info"
+          square
+          action={
+            <>
+              <Button color="inherit" size="small" onClick={() => void loadOutsideCopy()}>
+                Load changes
+              </Button>
+              <Button
+                color="inherit"
+                size="small"
+                onClick={() => {
+                  if (selectedDocumentId) acceptFolderCopy(selectedDocumentId, outsideCopy);
+                  setOutsideCopy(null);
+                }}
+              >
+                Ignore
+              </Button>
+            </>
+          }
+        >
+          This page's Word copy on your computer was changed in another app.
+        </Alert>
+      )}
+
       {isVisitedPage && (
         <Box
           sx={{
@@ -2886,9 +3462,33 @@ Date: ${date} · Mood: ____
               // The split→edit sync effect applies split-mode Markdown. Keeping
               // this handler free of setContent preserves rich JSON nodes on
               // preview→edit switches.
+              if (localFile?.format === "docx" && newMode === "split") {
+                setToast({
+                  open: true,
+                  message: "Word files are edited in the visual editor: Markdown would drop their formatting.",
+                  severity: "error",
+                });
+                return;
+              }
+              if (localFile?.format === "txt" && newMode === "edit") {
+                setToast({ open: true, message: "Text files are edited as plain text.", severity: "error" });
+                return;
+              }
+              if (isLocalText && mode === "edit" && newMode !== "edit") {
+                // Show the file's own text, with the edits in it.
+                const text = localSnapshot()?.markdown ?? mdRef.current;
+                mdRef.current = text;
+                setMd(text);
+              }
               setMode(newMode);
             }}
             onSave={() => handleSave(false)}
+            saveDisabled={bodyBlocked}
+            saveDisabledReason={
+              bodyLoadError
+                ? "Saving is paused because this page's content couldn't be loaded"
+                : "Wait for the page to finish loading"
+            }
             handleDelete={handleDelete}
             onShare={handleShareClick}
             editor={formattingEditor}
@@ -2897,11 +3497,19 @@ Date: ${date} · Mood: ____
             onToggleFocusMode={handleToggleFocusMode}
             isViewOnly={isViewOnly}
             relayEvent={isLocalOnly ? null : (history?.versions.at(-1)?.event ?? null)}
+            relayContent={isLocalOnly ? null : (history?.versions.at(-1)?.decryptedContent ?? null)}
             onAttachFile={(files) => Array.from(files).forEach(handleFileUpload)}
             uploading={uploading}
             isLocalOnly={isLocalOnly}
             onToggleLocalOnly={handleToggleLocalOnly}
-            showLocalOnlyToggle={!viewKey && !editKey}
+            showLocalOnlyToggle={!viewKey && !editKey && !localFile}
+            localFile={localFile ? { reveal: localFile.reveal, forget: localFile.forget } : undefined}
+            onSaveToComputer={isDesktopApp() ? () => void handleSaveToComputer() : undefined}
+            onShowFolderCopy={
+              selectedDocumentId && folderCopyOf(selectedDocumentId)
+                ? () => void revealFile(folderCopyOf(selectedDocumentId)!.path)
+                : undefined
+            }
             onExportMarkdown={handleExportMarkdown}
             onExportHtml={handleExportHtml}
             onExportPlainText={handleExportPlainText}
@@ -2962,6 +3570,63 @@ Date: ${date} · Mood: ____
             onCancelProofread={cancelProofread}
           />
         )}
+        {hydratingBody && (
+          <Alert
+            severity="info"
+            role="status"
+            icon={<CircularProgress size={18} />}
+            sx={{ borderRadius: 0 }}
+          >
+            Loading this page
+            {bodyLoadProgress && bodyLoadProgress.total > 1
+              ? ` (part ${Math.min(bodyLoadProgress.done + 1, bodyLoadProgress.total)} of ${bodyLoadProgress.total})`
+              : ""}
+            … You can edit it once it has loaded.
+          </Alert>
+        )}
+        {remoteChange && !isViewOnly && (
+          <Alert
+            severity="warning"
+            role="alert"
+            sx={{ borderRadius: 0 }}
+            action={
+              <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+                <Button color="inherit" size="small" onClick={() => setRemoteChange(null)}>
+                  Keep mine
+                </Button>
+                <Button color="inherit" size="small" onClick={loadRemoteChange}>
+                  Discard mine, load theirs
+                </Button>
+              </Box>
+            }
+          >
+            This page was saved on another device while you were editing. Your
+            changes are still here, but saving them will replace that version.
+          </Alert>
+        )}
+        {bodyLoadError && (
+          <Alert
+            severity="error"
+            role="alert"
+            sx={{ borderRadius: 0 }}
+            action={
+              <Button
+                color="inherit"
+                size="small"
+                onClick={() => {
+                  setBodyLoadError(null);
+                  setBodyLoadAttempt((attempt) => attempt + 1);
+                }}
+              >
+                Retry
+              </Button>
+            }
+          >
+            This page's content couldn't be loaded
+            {bodyLoadHost ? ` from ${bodyLoadHost}` : ""}. {bodyLoadError} Editing
+            and saving are paused until it loads, so the page isn't overwritten.
+          </Alert>
+        )}
         {isViewOnly && commentsEnabled && (
           <Box sx={{ display: "flex", justifyContent: "flex-end", p: 1, borderBottom: "1px solid", borderColor: "divider" }}>
             <Tooltip title={showComments ? "Hide comments" : "Show comments"}>
@@ -2999,6 +3664,7 @@ Date: ${date} · Mood: ____
                 // Used by the split-mode markdown textarea
                 mdRef.current = value;
                 setMd(value);
+                if (localFile) setLocalTick((tick) => tick + 1);
               }}
               onToggleMode={() => setMode("edit")}
               isMobile={isMobile}
@@ -3031,7 +3697,7 @@ Date: ${date} · Mood: ____
           borderColor: "divider",
         }}
       >
-        {!isDraft && !isOwner && (!!user || signInCanEdit) && (
+        {!isDraft && !localFile && !isOwner && (!!user || signInCanEdit) && (
           <Box
             sx={{
               display: "flex",
@@ -3154,21 +3820,13 @@ Date: ${date} · Mood: ____
           pendingDeleteAddressRef.current = null;
           pendingDeleteLocalOnlyRef.current = false;
           setConfirmOpen(false);
-          if (!wasLocalOnly) {
-            try {
-              await deleteEvent({
-                address,
-                relays,
-                reason: "User requested deletion",
-                eventIds: documents.get(address)?.versions.map((v) => v.event.id) ?? [],
-              });
-            } catch (err) {
-              console.error("Failed to publish deletion event:", err);
-              setToast({ open: true, message: "Failed to delete from relays", severity: "error" });
-            }
+          try {
+            await deleteDocument(address, { localOnly: wasLocalOnly });
+          } catch (err) {
+            console.error("Failed to publish deletion event:", err);
+            setToast({ open: true, message: "Failed to delete from relays", severity: "error" });
           }
-          removeDocument(address);
-          await trashLocalEvent(address).catch(() => { });
+          forgetDeletedPage(address);
           navigate("/");
         }}
         onCancel={() => {
@@ -3310,7 +3968,7 @@ Date: ${date} · Mood: ____
 
       <PageSetupDialog
         open={pageSetupOpen}
-        layout={sectionLayout(layout, sectionInfo.setups, setupSection)}
+        layout={pageSetupLayout(sectionLayout(layout, sectionInfo.setups, setupSection))}
         sections={{ count: sectionCount, current: setupSection }}
         onClose={() => setPageSetupOpen(false)}
         onSave={handleApplyPageSetup}

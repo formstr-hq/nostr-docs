@@ -12,6 +12,8 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   base: '/',
+  // The desktop app (npm run desktop:dev) loads the dev server at this port, and shares its terminal.
+  clearScreen: false,
   resolve: {
     // The app-desk package is linked from common-packages during development.
     // Without dedupe, its local React copy shadows the app's and hooks break.
@@ -21,6 +23,8 @@ export default defineConfig({
     format: 'es',
   },
   server: {
+    port: 5173,
+    watch: { ignored: ['**/src-tauri/**'] },
     headers: {
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp',

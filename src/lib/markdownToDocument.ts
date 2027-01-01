@@ -1,9 +1,10 @@
 import { generateJSON } from "@tiptap/html";
 import type { JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { TextStyle, FontSize } from "@tiptap/extension-text-style";
-import { FontFamily } from "@tiptap/extension-font-family";
+import { TextStyle, BackgroundColor } from "@tiptap/extension-text-style";
+import { DocumentFontFamily, DocumentFontSize, OoxmlDocAttrs, VerticalAlign } from "../components/editor/extensions/WordFormatting";
 import Link from "@tiptap/extension-link";
+import { ParagraphFlowExtension } from "../components/editor/extensions/ParagraphFlow";
 import { Table } from "@tiptap/extension-table";
 import { TableRow } from "@tiptap/extension-table-row";
 import { TableHeader } from "@tiptap/extension-table-header";
@@ -11,6 +12,7 @@ import { TableCell } from "@tiptap/extension-table-cell";
 import { Columns, Column } from "../components/editor/extensions/Columns";
 import { MarkdownColor } from "../components/editor/extensions/MarkdownColor";
 import { OoxmlBlock } from "../components/editor/extensions/OoxmlBlock";
+import { OoxmlInline } from "../components/editor/extensions/OoxmlInline";
 import { OoxmlImage } from "../components/editor/extensions/OoxmlImage";
 import { Page } from "../components/editor/extensions/Page";
 import { PageHeaderFooter } from "../components/editor/extensions/PageHeaderFooter";
@@ -35,8 +37,12 @@ const documentExtensions = [
   StarterKit,
   TextStyle,
   MarkdownColor,
-  FontFamily,
-  FontSize,
+  BackgroundColor,
+  VerticalAlign,
+  OoxmlDocAttrs,
+  ParagraphFlowExtension,
+  DocumentFontFamily,
+  DocumentFontSize,
   Link.configure({ openOnClick: false }),
   Table.configure({ resizable: false }),
   TableRow,
@@ -45,6 +51,7 @@ const documentExtensions = [
   Columns,
   Column,
   OoxmlBlock,
+  OoxmlInline,
   OoxmlImage,
   Page,
   PageHeaderFooter,
