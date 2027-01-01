@@ -98,8 +98,12 @@ canvas for letterheads/resumes). Print/PDF/DOCX always use the page geometry.
 
 ### Roster — kind `34579` (parameterised replaceable on `d`)
 
-- `d` = root address; authored by the owner
-- content: JSON
+- The owner signs the event with `["d", <root address>]`.
+- Pages includes `["owner_view_key", <ciphertext>]` on each roster write.
+  The owner's signer NIP-44 encrypts the 64-character hex viewKey to the
+  owner's own public key. Neither the viewKey nor an editKey appears in
+  plaintext in event tags or in the roster JSON.
+- The viewKey encrypts the following JSON with NIP-44.
   ```json
   { "v": 2, "epoch": 1, "mode": "restricted" | "open",
     "members": [{ "pubkey": "<hex>",
@@ -110,6 +114,12 @@ canvas for letterheads/resumes). Print/PDF/DOCX always use the page geometry.
 - Clients use the roster with the greatest `epoch`, then `created_at`, then `id`.
   The owner MAY rotate the viewKey and increment `epoch` to revoke prior readers;
   a client MUST NOT use a roster with a lower `epoch` than one it has seen.
+
+On a fresh device, the owner queries kind `34579` by their own public key.
+For a signed roster whose root identifies that owner and a supported document
+kind, the owner can decrypt `owner_view_key` and use the result to decrypt the
+roster and resolve the page. A roster without this tag still requires a saved
+viewKey or a share link. The separate `:layout` event carries no recovery tag.
 
 ### Author keys (recommended)
 

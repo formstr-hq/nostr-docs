@@ -4,14 +4,13 @@ import React, {
   useState,
   useEffect,
   useMemo,
-  useRef,
 } from "react";
 import { useUser } from "./UserContext";
 import { useRelays } from "./RelayContext";
-import { signerManager } from "../signer";
-import { fetchAllDocMetadata, saveDocMetadata, saveRoster, saveSharedLayout, metadataEqual, type DocMetadata } from "../nostr/docMetadata";
-import { loadAllLocalEvents } from "../lib/localStore";
-import { parseRootAddress } from "../nostr/sharedDoc";
+import { useDocumentContext } from "./DocumentContext";
+import { useSharedPages } from "./SharedDocsContext";
+import { saveDocMetadata, saveRoster, saveSharedLayout, metadataEqual, type DocMetadata } from "../nostr/docMetadata";
+import { fetchRoster, parseRootAddress } from "../nostr/sharedDoc";
 import { normalizePageLayout, type PageLayout } from "../lib/docLayout";
 
 interface DocMetadataContextValue {
@@ -44,6 +43,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const { user } = useUser();
   const { relays } = useRelays();
+  const { getDocumentKeys } = useDocumentContext();
   // Full metadata kept internally so per-field setters preserve viewKey/editKey/etc.
   const [metadataMap, setMetadataMap] = useState<Map<string, DocMetadata>>(new Map());
   const [docTagsState, setDocTagsState] = useState<Map<string, string[]>>(new Map());
@@ -51,111 +51,71 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
   const [docSharedAs, setDocSharedAsState] = useState<Map<string, string>>(new Map());
   const [docLayouts, setDocLayoutsState] = useState<Map<string, PageLayout>>(new Map());
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  // viewKey per document address, from the local store. Lets us decrypt the
-  // owner's shareable v2 roster (encrypted with the viewKey, not the owner key).
-  const viewKeysRef = useRef<Map<string, string>>(new Map());
+  const { metadata, loading } = useSharedPages();
 
   useEffect(() => {
-    if (!user) {
-      setMetadataMap(new Map());
-      setDocTagsState(new Map());
-      setDocTitlesState(new Map());
-      setDocSharedAsState(new Map());
-      setDocLayoutsState(new Map());
-      viewKeysRef.current = new Map();
-      return;
-    }
-
-    (async () => {
-      setLoading(true);
-      try {
-        const signer = await signerManager.getSigner();
-        if (!signer) return;
-        const pubkey = await signer.getPublicKey();
-
-        // Cache the viewKeys we already hold locally so the owner's v2 roster
-        // (viewKey-encrypted) can be decrypted alongside self-encrypted metadata.
-        try {
-          const entries = await loadAllLocalEvents();
-          const viewKeys = new Map<string, string>();
-          for (const e of entries) {
-            if (e.viewKey) viewKeys.set(e.address, e.viewKey);
-          }
-          viewKeysRef.current = viewKeys;
-        } catch {
-          // local store unavailable — proceed with self-encrypted metadata only
+    setMetadataMap(metadata);
+    const tagsMap = new Map<string, string[]>();
+    const titlesMap = new Map<string, string>();
+    const sharedAsMap = new Map<string, string>();
+    const layoutsMap = new Map<string, PageLayout>();
+    for (const [address, meta] of metadata) {
+      if (meta.tags && meta.tags.length > 0) {
+        tagsMap.set(address, meta.tags);
+        const parts = address.split(":");
+        if (parts.length >= 3) {
+          tagsMap.set(parts.slice(2).join(":"), meta.tags);
         }
-
-        const metadata = await fetchAllDocMetadata(relays, pubkey, viewKeysRef.current);
-        setMetadataMap(metadata);
-        const tagsMap = new Map<string, string[]>();
-        const titlesMap = new Map<string, string>();
-        const sharedAsMap = new Map<string, string>();
-        const layoutsMap = new Map<string, PageLayout>();
-        for (const [address, meta] of metadata) {
-          if (meta.tags && meta.tags.length > 0) {
-            tagsMap.set(address, meta.tags);
-            const parts = address.split(":");
-            if (parts.length >= 3) {
-              tagsMap.set(parts.slice(2).join(":"), meta.tags);
-            }
-            if (meta.sharedAs) {
-              tagsMap.set(meta.sharedAs, meta.tags);
-              const sharedParts = meta.sharedAs.split(":");
-              if (sharedParts.length >= 3) {
-                tagsMap.set(sharedParts.slice(2).join(":"), meta.tags);
-              }
-            }
-          }
-          if (meta.title) {
-            titlesMap.set(address, meta.title);
-            const parts = address.split(":");
-            if (parts.length >= 3) {
-              titlesMap.set(parts.slice(2).join(":"), meta.title);
-            }
-            if (meta.sharedAs) {
-              titlesMap.set(meta.sharedAs, meta.title);
-              const sharedParts = meta.sharedAs.split(":");
-              if (sharedParts.length >= 3) {
-                titlesMap.set(sharedParts.slice(2).join(":"), meta.title);
-              }
-            }
-          }
-          if (meta.layout) {
-            const layout = normalizePageLayout(meta.layout);
-            layoutsMap.set(address, layout);
-            const parts = address.split(":");
-            if (parts.length >= 3) {
-              layoutsMap.set(parts.slice(2).join(":"), layout);
-            }
-            if (meta.sharedAs) {
-              layoutsMap.set(meta.sharedAs, layout);
-              const sharedParts = meta.sharedAs.split(":");
-              if (sharedParts.length >= 3) {
-                layoutsMap.set(sharedParts.slice(2).join(":"), layout);
-              }
-            }
-          }
-          if (meta.sharedAs) {
-            sharedAsMap.set(address, meta.sharedAs);
-            const parts = address.split(":");
-            if (parts.length >= 3) {
-              sharedAsMap.set(parts.slice(2).join(":"), meta.sharedAs);
-            }
+        if (meta.sharedAs) {
+          tagsMap.set(meta.sharedAs, meta.tags);
+          const sharedParts = meta.sharedAs.split(":");
+          if (sharedParts.length >= 3) {
+            tagsMap.set(sharedParts.slice(2).join(":"), meta.tags);
           }
         }
-        setDocTagsState(tagsMap);
-        setDocTitlesState(titlesMap);
-        setDocSharedAsState(sharedAsMap);
-        setDocLayoutsState(layoutsMap);
-      } catch (err) {
-        console.error("Failed to fetch doc metadata:", err);
-      } finally {
-        setLoading(false);
       }
-    })();
-  }, [user, relays]);
+      if (meta.title) {
+        titlesMap.set(address, meta.title);
+        const parts = address.split(":");
+        if (parts.length >= 3) {
+          titlesMap.set(parts.slice(2).join(":"), meta.title);
+        }
+        if (meta.sharedAs) {
+          titlesMap.set(meta.sharedAs, meta.title);
+          const sharedParts = meta.sharedAs.split(":");
+          if (sharedParts.length >= 3) {
+            titlesMap.set(sharedParts.slice(2).join(":"), meta.title);
+          }
+        }
+      }
+      if (meta.layout) {
+        const layout = normalizePageLayout(meta.layout);
+        layoutsMap.set(address, layout);
+        const parts = address.split(":");
+        if (parts.length >= 3) {
+          layoutsMap.set(parts.slice(2).join(":"), layout);
+        }
+        if (meta.sharedAs) {
+          layoutsMap.set(meta.sharedAs, layout);
+          const sharedParts = meta.sharedAs.split(":");
+          if (sharedParts.length >= 3) {
+            layoutsMap.set(sharedParts.slice(2).join(":"), layout);
+          }
+        }
+      }
+      if (meta.sharedAs) {
+        sharedAsMap.set(address, meta.sharedAs);
+        const parts = address.split(":");
+        if (parts.length >= 3) {
+          sharedAsMap.set(parts.slice(2).join(":"), meta.sharedAs);
+        }
+      }
+    }
+    setDocTagsState(tagsMap);
+    setDocTitlesState(titlesMap);
+    setDocSharedAsState(sharedAsMap);
+    setDocLayoutsState(layoutsMap);
+  }, [metadata]);
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -167,13 +127,26 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
     return Array.from(set).sort();
   }, [docTagsState]);
 
+  // Enabling sharing and editing membership can both happen after the
+  // initial metadata load. Preserve the current roster on title/tag edits.
+  const metadataForEdit = async (address: string): Promise<DocMetadata> => {
+    const existing = metadataMap.get(address) ?? { tags: [] };
+    const root = parseRootAddress(address);
+    const viewKey = getDocumentKeys(address)?.viewKey ?? existing.viewKey;
+    if (root && root.owner === user?.pubkey && viewKey) {
+      const roster = await fetchRoster(root.owner, root.d, viewKey, relays, root.kind);
+      if (roster) return { ...roster, viewKey };
+    }
+    return existing;
+  };
+
   const setDocTags = async (address: string, tags: string[]) => {
     const cleanTags = tags.map((t) => t.trim().toLowerCase().replace(/^#/, "")).filter(Boolean);
-    const existing = metadataMap.get(address) ?? { tags: [] };
+    const existing = await metadataForEdit(address);
     const newMeta: DocMetadata = { ...existing, tags: cleanTags };
     // Skip the sign+publish (and its signer prompt) when nothing changed.
     if (!metadataEqual(existing, newMeta)) {
-      const viewKey = existing.viewKey ?? viewKeysRef.current.get(address);
+      const viewKey = existing.viewKey ?? getDocumentKeys(address)?.viewKey;
       const parsed = parseRootAddress(address);
       if (existing.members && viewKey && parsed) {
         // v2 group doc: the owner's metadata IS the shareable roster, so tags
@@ -210,10 +183,10 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const setDocTitle = async (address: string, title: string) => {
-    const existing = metadataMap.get(address) ?? { tags: [] };
+    const existing = await metadataForEdit(address);
     const newMeta: DocMetadata = { ...existing, title: title || undefined };
     if (!metadataEqual(existing, newMeta)) {
-      const viewKey = existing.viewKey ?? viewKeysRef.current.get(address);
+      const viewKey = existing.viewKey ?? getDocumentKeys(address)?.viewKey;
       const parsed = parseRootAddress(address);
       if (existing.members && viewKey && parsed) {
         await saveRoster(parsed.owner, parsed.d, viewKey, {
@@ -243,7 +216,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
     const existing = metadataMap.get(address) ?? { tags: [] };
     const newMeta: DocMetadata = { ...existing, layout };
     if (!metadataEqual(existing, newMeta)) {
-      const viewKey = existing.viewKey ?? viewKeysRef.current.get(address);
+      const viewKey = getDocumentKeys(address)?.viewKey ?? existing.viewKey;
       const parsed = parseRootAddress(address);
       const isOwner = !!user?.pubkey && !!parsed && user.pubkey === parsed.owner;
       if (viewKey && parsed && isOwner) {
