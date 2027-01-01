@@ -21,6 +21,10 @@ export interface OoxmlRun {
   styleId?: string;
   /** Original run properties, preserved verbatim for dirty paragraphs. */
   rPrXml?: string;
+  /** Web address, for text inside a link. */
+  href?: string;
+  /** The link's own attributes (its relationship id), for an existing link. */
+  linkAttrs?: string;
 }
 
 export interface OoxmlParagraph {
@@ -33,6 +37,9 @@ export interface OoxmlParagraph {
   styleId?: string;
   /** True when the paragraph carries Word list numbering. */
   numbered?: boolean;
+  /** Bookmarks in the paragraph, kept (around its text) when it is rewritten. */
+  bookmarkStarts?: string;
+  bookmarkEnds?: string;
   dirty: boolean;
 }
 
@@ -88,12 +95,16 @@ export interface OoxmlDocument {
   sectPrXml?: string;
 }
 
+const R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
 const RUN_CHILDREN = new Set([
   "rPr",
   "t",
   "br",
   "tab",
   "cr",
+  // Where Word last broke the page: a hint it recomputes.
+  "lastRenderedPageBreak",
 ]);
 
 function boolProp(element: Element | null): boolean {
@@ -115,6 +126,10 @@ function parseRun(run: Element): OoxmlRun | null {
         text += child.textContent ?? "";
         break;
       case "br":
+        // A page or column break is not a line break: the paragraph stays as it is.
+        if (["page", "column"].includes(wAttr(child, "type") ?? "")) return null;
+        text += "\n";
+        break;
       case "cr":
         text += "\n";
         break;
@@ -148,14 +163,70 @@ function parseRun(run: Element): OoxmlRun | null {
   };
 }
 
-function parseParagraph(paragraph: Element): OoxmlParagraph | null {
+/** Runs of a simple external link, or null for anything else (anchors, nested fields). */
+function parseHyperlink(link: Element, links?: Map<string, string>): OoxmlRun[] | null {
+  const id = link.getAttribute("r:id");
+  const href = id ? links?.get(id) : undefined;
+  if (!href || !/^(https?|mailto):/i.test(href)) return null;
+  let linkAttrs = "";
+  for (let i = 0; i < link.attributes.length; i += 1) {
+    const attr = link.attributes.item(i);
+    if (attr && !attr.name.startsWith("xmlns")) {
+      linkAttrs += ` ${attr.name}="${attr.value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`;
+    }
+  }
+  const runs: OoxmlRun[] = [];
+  for (let i = 0; i < link.childNodes.length; i += 1) {
+    const child = link.childNodes.item(i);
+    if (!child || !isElement(child) || child.localName === "proofErr") continue;
+    if (child.localName !== "r") return null;
+    const run = parseRun(child);
+    if (!run) return null;
+    if (run.text) runs.push({ ...run, href, linkAttrs });
+  }
+  return runs;
+}
+
+function parseParagraph(
+  paragraph: Element,
+  links?: Map<string, string>,
+): OoxmlParagraph | null {
   const pPr = firstElement(paragraph, "pPr");
   const runs: OoxmlRun[] = [];
+  let bookmarkStarts = "";
+  let bookmarkEnds = "";
 
   for (let i = 0; i < paragraph.childNodes.length; i += 1) {
     const child = paragraph.childNodes.item(i);
     if (!child || !isElement(child)) continue;
-    if (child.localName === "pPr") continue;
+    // Spelling marks are recomputed by Word; unedited paragraphs keep them anyway.
+    if (child.localName === "pPr" || child.localName === "proofErr") continue;
+    if (child.localName === "bookmarkStart") {
+      bookmarkStarts += outerXml(child);
+      continue;
+    }
+    if (child.localName === "bookmarkEnd") {
+      bookmarkEnds += outerXml(child);
+      continue;
+    }
+    if (child.localName === "hyperlink") {
+      const linked = parseHyperlink(child, links);
+      if (!linked) return null;
+      runs.push(...linked);
+      continue;
+    }
+    if (child.localName === "fldSimple") {
+      const href = /^\s*HYPERLINK\s+"((?:https?|mailto):[^"]+)"\s*$/i.exec(wAttr(child, "instr") ?? "")?.[1];
+      if (!href) return null;
+      for (let j = 0; j < child.childNodes.length; j += 1) {
+        const inner = child.childNodes.item(j);
+        if (!inner || !isElement(inner)) continue;
+        const run = inner.localName === "r" ? parseRun(inner) : null;
+        if (!run) return null;
+        if (run.text) runs.push({ ...run, href });
+      }
+      continue;
+    }
     if (child.localName !== "r") return null;
     const run = parseRun(child);
     if (!run) return null;
@@ -174,11 +245,13 @@ function parseParagraph(paragraph: Element): OoxmlParagraph | null {
         })()
       : undefined,
     numbered: pPr ? !!firstElement(pPr, "numPr") : false,
+    ...(bookmarkStarts ? { bookmarkStarts } : {}),
+    ...(bookmarkEnds ? { bookmarkEnds } : {}),
     dirty: false,
   };
 }
 
-function parseTableCell(cell: Element): OoxmlTableCell | null {
+function parseTableCell(cell: Element, links?: Map<string, string>): OoxmlTableCell | null {
   const tcPr = firstElement(cell, "tcPr");
   // Vertical merges need rowspan-aware stitching; keep them raw for now.
   if (tcPr && firstElement(tcPr, "vMerge")) return null;
@@ -191,7 +264,7 @@ function parseTableCell(cell: Element): OoxmlTableCell | null {
     if (!child || !isElement(child)) continue;
     if (child.localName === "tcPr") continue;
     if (child.localName !== "p") return null;
-    const paragraph = parseParagraph(child);
+    const paragraph = parseParagraph(child, links);
     if (!paragraph) return null;
     paragraphs.push(paragraph);
   }
@@ -203,7 +276,7 @@ function parseTableCell(cell: Element): OoxmlTableCell | null {
   };
 }
 
-function parseTableRow(row: Element): OoxmlTableRow | null {
+function parseTableRow(row: Element, links?: Map<string, string>): OoxmlTableRow | null {
   const trPr = firstElement(row, "trPr");
   const cells: OoxmlTableCell[] = [];
   for (let i = 0; i < row.childNodes.length; i += 1) {
@@ -211,14 +284,14 @@ function parseTableRow(row: Element): OoxmlTableRow | null {
     if (!child || !isElement(child)) continue;
     if (child.localName === "trPr") continue;
     if (child.localName !== "tc") return null;
-    const cell = parseTableCell(child);
+    const cell = parseTableCell(child, links);
     if (!cell) return null;
     cells.push(cell);
   }
   return { trPrXml: trPr ? innerXml(trPr) : undefined, cells };
 }
 
-function parseTable(table: Element): OoxmlTable | null {
+function parseTable(table: Element, links?: Map<string, string>): OoxmlTable | null {
   const tblPr = firstElement(table, "tblPr");
   const tblGrid = firstElement(table, "tblGrid");
   const rows: OoxmlTableRow[] = [];
@@ -228,7 +301,7 @@ function parseTable(table: Element): OoxmlTable | null {
     if (!child || !isElement(child)) continue;
     if (child.localName === "tblPr" || child.localName === "tblGrid") continue;
     if (child.localName !== "tr") return null;
-    const row = parseTableRow(child);
+    const row = parseTableRow(child, links);
     if (!row) return null;
     rows.push(row);
   }
@@ -249,7 +322,11 @@ function parseTable(table: Element): OoxmlTable | null {
  * lossless for constructs we have not modelled yet: tables, drawings,
  * hyperlinks, bookmarks, fields, content controls, etc. survive verbatim.
  */
-export function parseDocumentXml(xml: string): OoxmlDocument {
+export function parseDocumentXml(
+  xml: string,
+  /** Link targets by relationship id; without them, paragraphs with links stay raw. */
+  links?: Map<string, string>,
+): OoxmlDocument {
   const doc = parseXml(xml);
   const root = doc.documentElement;
   if (!root) throw new Error("DOCX document.xml has no root element");
@@ -266,14 +343,14 @@ export function parseDocumentXml(xml: string): OoxmlDocument {
       continue;
     }
     if (node.localName === "p") {
-      const paragraph = parseParagraph(node);
+      const paragraph = parseParagraph(node, links);
       if (paragraph) {
         blocks.push(paragraph);
         continue;
       }
     }
     if (node.localName === "tbl") {
-      const table = parseTable(node);
+      const table = parseTable(node, links);
       if (table) {
         blocks.push(table);
         continue;
@@ -339,7 +416,33 @@ function appendParagraph(
     appendRaw(doc, pPr, paragraph.pPrXml);
     p.appendChild(pPr);
   }
-  for (const run of paragraph.runs) appendRun(doc, p, run);
+  if (paragraph.bookmarkStarts) appendRaw(doc, p, paragraph.bookmarkStarts);
+  for (let i = 0; i < paragraph.runs.length; i += 1) {
+    const run = paragraph.runs[i];
+    if (!run.href) {
+      appendRun(doc, p, run);
+      continue;
+    }
+    // Every run of one link goes into one link element.
+    const link = run.linkAttrs
+      ? parseFragment(doc, `<w:hyperlink xmlns:r="${R_NS}"${run.linkAttrs}/>`)[0]
+      : parseFragment(
+          doc,
+          `<w:fldSimple w:instr=" HYPERLINK &quot;${run.href.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "%22")}&quot; "/>`,
+        )[0];
+    let end = i;
+    while (
+      end < paragraph.runs.length &&
+      paragraph.runs[end].href === run.href &&
+      paragraph.runs[end].linkAttrs === run.linkAttrs
+    ) {
+      appendRun(doc, link as Element, paragraph.runs[end]);
+      end += 1;
+    }
+    p.appendChild(link);
+    i = end - 1;
+  }
+  if (paragraph.bookmarkEnds) appendRaw(doc, p, paragraph.bookmarkEnds);
   body.appendChild(p);
 }
 

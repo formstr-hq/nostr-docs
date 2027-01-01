@@ -12,6 +12,12 @@ const { randomUUID } = require("crypto");
 const PORT = Number(process.env.BLOSSOM_PORT || 7450);
 const BASE = `http://localhost:${PORT}`;
 const blobs = new Map();
+// Fault injection for stress tests (POST /control, reset by /clear) and a
+// request log (GET /log) so specs can see what the app asked for.
+const defaultControl = () => ({ getDelayMs: 0, getStatus: 0, uploadDelayMs: 0 });
+let control = defaultControl();
+let log = [];
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -25,8 +31,25 @@ function sendJson(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", BASE);
+  const internal = ["/health", "/stats", "/clear", "/control", "/log"].includes(url.pathname);
+  if (!internal && req.method !== "OPTIONS") {
+    log.push({ method: req.method, path: url.pathname, at: Date.now() });
+  }
+
+  if (req.method === "POST" && url.pathname === "/control") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    control = { ...control, ...JSON.parse(Buffer.concat(chunks).toString() || "{}") };
+    sendJson(res, 200, control);
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/log") {
+    sendJson(res, 200, log);
+    return;
+  }
 
   if (req.method === "OPTIONS") {
     cors(res);
@@ -51,6 +74,8 @@ const server = http.createServer((req, res) => {
 
   if (req.method === "POST" && url.pathname === "/clear") {
     blobs.clear();
+    control = defaultControl();
+    log = [];
     sendJson(res, 200, { cleared: true });
     return;
   }
@@ -58,7 +83,8 @@ const server = http.createServer((req, res) => {
   if (req.method === "PUT" && url.pathname === "/upload") {
     const chunks = [];
     req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => {
+    req.on("end", async () => {
+      if (control.uploadDelayMs) await delay(control.uploadDelayMs);
       const body = Buffer.concat(chunks);
       const id = randomUUID();
       blobs.set(id, body);
@@ -68,6 +94,13 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === "GET" && url.pathname !== "/") {
+    if (control.getDelayMs) await delay(control.getDelayMs);
+    if (control.getStatus) {
+      cors(res);
+      res.writeHead(control.getStatus);
+      res.end();
+      return;
+    }
     const id = url.pathname.slice(1);
     const body = blobs.get(id);
     if (!body) {

@@ -8,6 +8,7 @@ import { parseDocumentXml, serializeDocumentXml } from "./ooxml/body";
 import { resolveImageBlocks } from "./ooxml/images";
 import { ooxmlToRichDocument } from "./ooxml/rich";
 import { applyRichDocumentToOoxml } from "./ooxml/writer";
+import { bodyLinks, embedNewImages } from "./ooxml/bodyImages";
 import {
   allSectionElements,
   applyLayoutToSection,
@@ -68,7 +69,7 @@ export async function docxToRichDocument(
 ): Promise<DocxImportResult> {
   const pkg = await DocxPackage.load(data);
   const documentXml = await pkg.text("word/document.xml");
-  const parsed = parseDocumentXml(documentXml);
+  const parsed = parseDocumentXml(documentXml, await bodyLinks(pkg));
   await resolveImageBlocks(parsed, pkg);
   // Sections: the first section's page setup is the document layout; later
   // sections store what differs (see lib/sections).
@@ -220,9 +221,9 @@ async function loadBandImage(attrs: Record<string, unknown>) {
 }
 
 /**
- * Write an edited rich document back into its original DOCX package. The body
- * is rebuilt from editable paragraphs/tables; raw `ooxmlBlock` nodes are
- * re-emitted; every other part (headers/footers, media, comments, footnotes,
+ * Write an edited rich document back into its original DOCX package. Blocks that
+ * didn't change keep their exact XML, edited ones are rewritten, raw
+ * `ooxmlBlock` nodes are re-emitted, new pictures are added; every other part (headers/footers, media, comments, footnotes,
  * styles) is left untouched.
  */
 export async function richDocumentToDocxBlob(
@@ -231,8 +232,8 @@ export async function richDocumentToDocxBlob(
   layout?: PageLayout,
 ): Promise<Blob> {
   const pkg = await DocxPackage.load(base64ToBytes(packageBase64));
-  const parsed = parseDocumentXml(await pkg.text("word/document.xml"));
-  applyRichDocumentToOoxml(parsed, doc);
+  const parsed = parseDocumentXml(await pkg.text("word/document.xml"), await bodyLinks(pkg));
+  applyRichDocumentToOoxml(parsed, await embedNewImages(pkg, doc, loadBandImage));
   // Each section's page setup goes into the sectPr that ends it.
   const starts = sectionStartsOf(doc);
   await writeSectionsToPackage(pkg, parsed, {

@@ -24,6 +24,8 @@ import { UserProvider, useUser } from "./contexts/UserContext";
 import { ThemeModeProvider } from "./contexts/ThemeModeContext";
 import { AppDeskProvider } from "./contexts/AppDeskContext";
 import DocPage from "./components/DocPage";
+import LocalFilePage from "./components/LocalFilePage";
+import { LocalFilesProvider } from "./contexts/LocalFilesContext";
 import ArticleView from "./components/ArticleView";
 import { SharedPagesProvider } from "./contexts/SharedDocsContext";
 import { RelayProvider } from "./contexts/RelayContext";
@@ -48,6 +50,13 @@ function DocPageWrapper() {
   // why sharing appeared to close the modal and needed repeated clicks.
   // DocPage's own effect already re-runs when `location.hash` changes.
   return <DocPage key={location.pathname} />;
+}
+
+/** Desktop app: a document on this computer. The state changes when a file is saved over the open one. */
+function LocalFilePageWrapper() {
+  const location = useLocation();
+  const opened = (location.state as { opened?: number } | null)?.opened ?? 0;
+  return <LocalFilePage key={`${location.pathname}:${opened}`} />;
 }
 
 function ArticleViewWrapper() {
@@ -83,12 +92,15 @@ const router = createRouter([
       { path: "new", element: <DocPageWrapper /> },
       { path: "doc/new", element: <DocPageWrapper /> },
       { path: "doc/:naddr", element: <DocPageWrapper /> },
+      { path: "file/:id", element: <LocalFilePageWrapper /> },
       { path: "article/:naddr", element: <ArticleViewWrapper /> },
       { path: "about", element: <AboutPage /> },
       { path: "*", element: <NotFoundPage /> },
     ],
   },
 ]);
+
+const goTo = (path: string) => void router.navigate(path);
 
 /* ── Authed (per-account) subtree ───────────────────────── */
 // Keyed on the active account's pubkey, so switching accounts tears down and
@@ -106,7 +118,9 @@ function AuthedApp() {
       <SharedPagesProvider>
         <DocMetadataProvider>
           <PublishedProvider>
-            <RouterProvider router={router} />
+            <LocalFilesProvider navigate={goTo}>
+              <RouterProvider router={router} />
+            </LocalFilesProvider>
           </PublishedProvider>
         </DocMetadataProvider>
       </SharedPagesProvider>
@@ -175,7 +189,7 @@ function AppLayout() {
 
   // Leaving the editor restores the workspace sidebar.
   React.useEffect(() => {
-    if (!location.pathname.startsWith("/doc/") && location.pathname !== "/new") {
+    if (!/^\/(doc|file)\//.test(location.pathname) && location.pathname !== "/new") {
       setSidebarHidden(false);
     }
   }, [location.pathname]);

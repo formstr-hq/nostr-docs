@@ -46,6 +46,12 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
   const { relays } = useRelays();
   // Full metadata kept internally so per-field setters preserve viewKey/editKey/etc.
   const [metadataMap, setMetadataMap] = useState<Map<string, DocMetadata>>(new Map());
+  // Changes made one right after another must build on each other, not on what the last render had.
+  const metadataRef = useRef(metadataMap);
+  const updateMetadata = (change: (prev: Map<string, DocMetadata>) => Map<string, DocMetadata>) => {
+    metadataRef.current = change(metadataRef.current);
+    setMetadataMap(metadataRef.current);
+  };
   const [docTagsState, setDocTagsState] = useState<Map<string, string[]>>(new Map());
   const [docTitles, setDocTitlesState] = useState<Map<string, string>>(new Map());
   const [docSharedAs, setDocSharedAsState] = useState<Map<string, string>>(new Map());
@@ -58,7 +64,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
 
   useEffect(() => {
     if (!user) {
-      setMetadataMap(new Map());
+      updateMetadata(() => new Map());
       setDocTagsState(new Map());
       setDocTitlesState(new Map());
       setDocSharedAsState(new Map());
@@ -88,7 +94,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
         }
 
         const metadata = await fetchAllDocMetadata(relays, pubkey, viewKeysRef.current);
-        setMetadataMap(metadata);
+        updateMetadata(() => metadata);
         const tagsMap = new Map<string, string[]>();
         const titlesMap = new Map<string, string>();
         const sharedAsMap = new Map<string, string>();
@@ -169,7 +175,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const setDocTags = async (address: string, tags: string[]) => {
     const cleanTags = tags.map((t) => t.trim().toLowerCase().replace(/^#/, "")).filter(Boolean);
-    const existing = metadataMap.get(address) ?? { tags: [] };
+    const existing = metadataRef.current.get(address) ?? { tags: [] };
     const newMeta: DocMetadata = { ...existing, tags: cleanTags };
     // Skip the sign+publish (and its signer prompt) when nothing changed.
     if (!metadataEqual(existing, newMeta)) {
@@ -188,7 +194,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
         await saveDocMetadata(address, newMeta, relays);
       }
     }
-    setMetadataMap((prev) => {
+    updateMetadata((prev) => {
       const next = new Map(prev);
       next.set(address, newMeta);
       return next;
@@ -210,7 +216,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const setDocTitle = async (address: string, title: string) => {
-    const existing = metadataMap.get(address) ?? { tags: [] };
+    const existing = metadataRef.current.get(address) ?? { tags: [] };
     const newMeta: DocMetadata = { ...existing, title: title || undefined };
     if (!metadataEqual(existing, newMeta)) {
       const viewKey = existing.viewKey ?? viewKeysRef.current.get(address);
@@ -226,7 +232,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
         await saveDocMetadata(address, newMeta, relays);
       }
     }
-    setMetadataMap((prev) => {
+    updateMetadata((prev) => {
       const next = new Map(prev);
       next.set(address, newMeta);
       return next;
@@ -240,7 +246,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const setDocLayout = async (address: string, layout: PageLayout) => {
-    const existing = metadataMap.get(address) ?? { tags: [] };
+    const existing = metadataRef.current.get(address) ?? { tags: [] };
     const newMeta: DocMetadata = { ...existing, layout };
     if (!metadataEqual(existing, newMeta)) {
       const viewKey = existing.viewKey ?? viewKeysRef.current.get(address);
@@ -252,7 +258,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
         await saveDocMetadata(address, newMeta, relays);
       }
     }
-    setMetadataMap((prev) => {
+    updateMetadata((prev) => {
       const next = new Map(prev);
       next.set(address, newMeta);
       return next;
@@ -274,10 +280,10 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const setDocSharedAs = async (address: string, sharedAs: string) => {
-    const existing = metadataMap.get(address) ?? { tags: [] };
+    const existing = metadataRef.current.get(address) ?? { tags: [] };
     const newMeta: DocMetadata = { ...existing, sharedAs };
     if (!metadataEqual(existing, newMeta)) await saveDocMetadata(address, newMeta, relays);
-    setMetadataMap((prev) => {
+    updateMetadata((prev) => {
       const next = new Map(prev);
       next.set(address, newMeta);
       return next;
@@ -298,7 +304,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
     to: string,
     overrides?: Partial<DocMetadata>,
   ) => {
-    const existing = metadataMap.get(from);
+    const existing = metadataRef.current.get(from);
     if (!existing && !overrides) return;
     // One write with every field: calling the per-field setters back to back
     // would each start from stale state and drop the others' changes.
@@ -310,7 +316,7 @@ export const DocMetadataProvider: React.FC<{ children: React.ReactNode }> = ({
       else next.set(to, value);
       return next;
     };
-    setMetadataMap((prev) => copy(prev, meta));
+    updateMetadata((prev) => copy(prev, meta));
     setDocTagsState((prev) =>
       copy(prev, meta.tags.length > 0 ? meta.tags : undefined),
     );

@@ -23,6 +23,8 @@ import type { Event as NostrEvent, EventTemplate } from "nostr-tools";
 import { signerManager } from "../signer";
 import { DEFAULT_RELAYS, pool } from "../nostr/relayPool";
 import { runLegacyMigration } from "./migration";
+import { isDesktopApp } from "../lib/storage/desktop";
+import { RELAY_WORKER_DESKTOP_NAME, serveRelayStorage } from "../lib/storage/relayStorage";
 
 export type { Filter };
 export type Event = NostrEvent;
@@ -60,8 +62,12 @@ const signForPublish = async (template: EventTemplate): Promise<RelayEvent> => {
 };
 
 function createInstance(): DataLayer {
+  // Desktop app: the worker's cache goes through the page to the app's files (see lib/storage/relayStorage).
+  const desktop = isDesktopApp();
+  if (desktop) serveRelayStorage();
   const worker = new Worker(new URL("./relay.worker.ts", import.meta.url), {
     type: "module",
+    name: desktop ? RELAY_WORKER_DESKTOP_NAME : "relay",
   });
 
   // Watch the worker boundary for boot signals (`hydrated` / `bootError`) that

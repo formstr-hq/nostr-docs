@@ -51,6 +51,7 @@ export interface ExportOptions {
   title?: string;
   author?: string;
 }
+import { isDesktopApp, saveFile } from "../lib/platform";
 import {
   DEFAULT_PAGE_LAYOUT,
   SYSTEM_FONT_FAMILY,
@@ -61,20 +62,9 @@ import {
   type PageLayout,
 } from "../lib/docLayout";
 
-/**
- * Trigger a browser download of the given content as a file.
- */
+/** Downloads the file (a Save dialog in the desktop app). */
 function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => {
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, 100);
+  void saveFile(filename, blob).catch((error) => console.error("Could not save the file:", error));
 }
 
 /**
@@ -1187,6 +1177,26 @@ function pagedPrintDocument(
   return base.replace("</head>", `${pagedStyles}\n</head>`);
 }
 
+/** Desktop: where a document is laid out for printing, out of sight but at a real size. */
+function createPrintFrame(): HTMLIFrameElement {
+  document.getElementById("pages-print-frame")?.remove();
+  const frame = document.createElement("iframe");
+  frame.id = "pages-print-frame";
+  frame.setAttribute("aria-hidden", "true");
+  frame.style.cssText = "position:fixed;left:-20000px;top:0;width:1200px;height:1000px;border:0";
+  document.body.appendChild(frame);
+  return frame;
+}
+
+/** Desktop: the app only runs scripts from its own files, so inline ones become (temporary) files. */
+function scriptsAsFiles(html: string): string {
+  return html.replace(/<script>([\s\S]*?)<\/script>/g, (_match, code: string) => {
+    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return `<script src="${url}"></script>`;
+  });
+}
+
 export async function exportAsPdf(
   html: string,
   title: string,
@@ -1195,10 +1205,13 @@ export async function exportAsPdf(
 ) {
   const exportHtml = await inlineEncryptedImagesForExport(flattenPageSheetsForExport(html));
   const fullHtml = pagedPrintDocument(exportHtml, title, layout, options);
-  const printWindow = window.open("", "_blank");
+  // The desktop app has no second window: it prints from a hidden frame.
+  const frame = isDesktopApp() ? createPrintFrame() : null;
+  const printWindow = frame ? frame.contentWindow : window.open("", "_blank");
   if (!printWindow) return;
+  const closePrint = () => (frame ? frame.remove() : printWindow.close());
 
-  printWindow.document.write(fullHtml);
+  printWindow.document.write(frame ? scriptsAsFiles(fullHtml) : fullHtml);
   printWindow.document.close();
 
   await waitForImagesInWindow(printWindow);
@@ -1231,7 +1244,7 @@ export async function exportAsPdf(
   }
 
   // Trigger print after content, images and pagination are ready.
-  printWindow.addEventListener("afterprint", () => printWindow.close());
+  printWindow.addEventListener("afterprint", closePrint);
   printWindow.print();
 }
 
@@ -1555,12 +1568,21 @@ export async function exportAsDocx(
   layoutInput?: PageLayout,
   options: ExportOptions = {},
 ) {
-  const { filename, bands } = options;
   const derived = title
     .replace(/[<>:"/\\|?*]+/g, "")
     .replace(/\s+/g, "-")
     .toLowerCase();
-  const name = filename ?? (derived || "untitled");
+  const name = options.filename ?? (derived || "untitled");
+  downloadBlob(await htmlToDocxBlob(html, layoutInput, options), `${name}.docx`);
+}
+
+/** The page as a new Word document. */
+export async function htmlToDocxBlob(
+  html: string,
+  layoutInput?: PageLayout,
+  options: ExportOptions = {},
+): Promise<Blob> {
+  const { bands } = options;
   const layout = normalizePageLayout(layoutInput ?? DEFAULT_PAGE_LAYOUT);
   // (docx swaps width/height itself when orientation is landscape, so each
   // section gets its portrait dimensions plus the orientation flag.)
@@ -1649,8 +1671,7 @@ export async function exportAsDocx(
       sections,
     });
 
-    const blob = await Packer.toBlob(doc);
-    downloadBlob(blob, `${name}.docx`);
+    return await Packer.toBlob(doc);
   } catch (e) {
     console.error("DOCX export failed:", e);
     throw e;

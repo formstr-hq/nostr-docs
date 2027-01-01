@@ -20,6 +20,8 @@ import VisibilityIcon from "@mui/icons-material/Visibility";
 import EditNoteIcon from "@mui/icons-material/EditNote";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
+import FolderOpenIcon from "@mui/icons-material/FolderOpen";
+import SaveAltIcon from "@mui/icons-material/SaveAlt";
 import DeleteIcon from "@mui/icons-material/Delete";
 import ShareIcon from "@mui/icons-material/Share";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
@@ -147,6 +149,10 @@ type EditorMode = "edit" | "preview" | "split";
 type Props = {
   mode: EditorMode;
   saving: boolean;
+  /** Saving is blocked (the page body hasn't loaded). */
+  saveDisabled?: boolean;
+  /** Shown on the Save button while it is disabled. */
+  saveDisabledReason?: string;
   onSetMode: (mode: EditorMode) => void;
   onSave: () => void;
   handleDelete: () => void;
@@ -159,11 +165,18 @@ type Props = {
   isViewOnly: boolean;
   /** Latest signed event for this page, for the relay-coverage indicator. */
   relayEvent?: Event | null;
+  /** Decrypted content of relayEvent, for the Blossom storage mark. */
+  relayContent?: string | null;
   onAttachFile?: (files: FileList) => void;
   uploading?: boolean;
   isLocalOnly?: boolean;
   onToggleLocalOnly?: () => void;
   showLocalOnlyToggle?: boolean;
+  /** Desktop: the open document is a file on this computer. */
+  localFile?: { reveal: () => void; forget: () => void };
+  onSaveToComputer?: () => void;
+  /** Desktop: shows the page's Word copy in its folder. */
+  onShowFolderCopy?: () => void;
   onExportMarkdown?: () => void;
   onExportHtml?: () => void;
   onExportPlainText?: () => void;
@@ -200,6 +213,8 @@ type Props = {
 export function EditorToolbar({
   mode,
   saving,
+  saveDisabled = false,
+  saveDisabledReason,
   onSetMode,
   onSave,
   handleDelete,
@@ -210,6 +225,7 @@ export function EditorToolbar({
   onToggleFocusMode,
   isViewOnly,
   relayEvent = null,
+  relayContent = null,
   onAttachFile,
   uploading,
   isLocalOnly = false,
@@ -222,6 +238,9 @@ export function EditorToolbar({
   onExportDoc,
   showComments,
   onToggleComments,
+  localFile,
+  onSaveToComputer,
+  onShowFolderCopy,
   documentAddress,
   heuristicTitle,
   hasEditKey = false,
@@ -625,7 +644,7 @@ export function EditorToolbar({
                 alignItems: "center",
               }}
             >
-              <RelayPresenceIndicator event={relayEvent} relays={relays} />
+              <RelayPresenceIndicator event={relayEvent} relays={relays} content={relayContent} />
             </Box>
           )}
 
@@ -654,13 +673,16 @@ export function EditorToolbar({
           </Button>
 
           {/* Save Action (if logged in / has edit key) */}
-          {!isViewOnly && (user || hasEditKey ? (
-            <Tooltip title={hasEditKey ? "Saving with shared key" : isLocalOnly ? "Saving to device only" : ""}>
+          {!isViewOnly && (user || hasEditKey || localFile ? (
+            <Tooltip title={saveDisabled && saveDisabledReason ? saveDisabledReason : hasEditKey ? "Saving with shared key" : isLocalOnly ? "Saving to device only" : ""}>
+              {/* A disabled button gets no hover events: the span carries the tooltip. */}
+              <span>
               <Button
                 variant="contained"
                 color="secondary"
                 size="small"
                 onClick={onSave}
+                disabled={saveDisabled}
                 startIcon={hasEditKey ? <VpnKeyIcon sx={{ fontSize: 14 }} /> : isLocalOnly ? <SmartphoneIcon sx={{ fontSize: 14 }} /> : undefined}
                 sx={{
                   fontWeight: 600,
@@ -674,6 +696,7 @@ export function EditorToolbar({
               >
                 {saving ? "Saving…" : "Save"}
               </Button>
+              </span>
             </Tooltip>
           ) : (
             <Button
@@ -925,6 +948,44 @@ export function EditorToolbar({
               />
             </MenuItem>
 
+            {onSaveToComputer && (
+              <MenuItem
+                onClick={() => {
+                  onSaveToComputer();
+                  setMenuAnchor(null);
+                }}
+              >
+                <ListItemIcon>
+                  <SaveAltIcon fontSize="small" />
+                </ListItemIcon>
+                <ListItemText
+                  primary={localFile ? "Save as…" : "Save to this computer…"}
+                  secondary="Ctrl+Shift+S"
+                  primaryTypographyProps={{ fontSize: "0.84rem", fontWeight: 500 }}
+                  secondaryTypographyProps={{ sx: { fontSize: "0.72rem" } }}
+                />
+              </MenuItem>
+            )}
+            {(localFile || onShowFolderCopy) && (
+              <MenuItem
+                onClick={() => {
+                  if (localFile) localFile.reveal();
+                  else onShowFolderCopy?.();
+                  setMenuAnchor(null);
+                }}
+              >
+                <ListItemIcon>
+                  <FolderOpenIcon fontSize="small" />
+                </ListItemIcon>
+                <ListItemText
+                  primary="Show in folder"
+                  secondary={localFile ? undefined : "This page's Word copy"}
+                  primaryTypographyProps={{ fontSize: "0.84rem", fontWeight: 500 }}
+                  secondaryTypographyProps={{ sx: { fontSize: "0.72rem" } }}
+                />
+              </MenuItem>
+            )}
+
             {showLocalOnlyToggle && (
               <MenuItem
                 onClick={() => {
@@ -948,16 +1009,19 @@ export function EditorToolbar({
 
             <MenuItem
               onClick={() => {
-                handleDelete();
+                if (localFile) localFile.forget();
+                else handleDelete();
                 setMenuAnchor(null);
               }}
-              sx={{ color: "error.main" }}
+              sx={{ color: localFile ? "text.primary" : "error.main" }}
             >
-              <ListItemIcon sx={{ color: "error.main" }}>
+              <ListItemIcon sx={{ color: localFile ? "text.secondary" : "error.main" }}>
                 <DeleteIcon fontSize="small" />
               </ListItemIcon>
               <ListItemText
-                primary="Delete"
+                primary={localFile ? "Remove from list" : "Delete"}
+                secondary={localFile ? "The file stays where it is" : undefined}
+                secondaryTypographyProps={{ sx: { fontSize: "0.72rem" } }}
                 primaryTypographyProps={{ fontSize: "0.84rem", fontWeight: 500, color: "inherit" }}
               />
             </MenuItem>

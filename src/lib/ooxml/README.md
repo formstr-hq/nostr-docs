@@ -40,8 +40,13 @@ DOCX package -> OOXML body AST -> rich document nodes
   `evenAndOddHeaders` follow the variants shown.
 - `rich.ts` — maps supported OOXML blocks into the canonical ProseMirror model.
   Unsupported blocks become `ooxmlBlock` placeholders carrying their raw XML.
-- `writer.ts` — writes edited rich paragraphs/tables back into the original
-  OOXML body. Raw blocks are re-emitted; other package parts are untouched.
+- `align.ts` — matches the edited document's blocks with the original ones by
+  what they say, so adding or removing a paragraph never shifts formatting.
+- `writer.ts` — writes the edited document back into the original OOXML body:
+  unchanged blocks keep their exact XML, edited paragraphs keep the properties
+  and run formatting the editor doesn't show, new ones take after their
+  neighbour. Other package parts are untouched.
+- `bodyImages.ts` — puts pictures added in the editor into the package.
 - `scripts/ooxml-fidelity.ts` — round-trip harness:
   - package parts are preserved
   - `document.xml` round-trips without edits

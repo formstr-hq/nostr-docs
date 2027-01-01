@@ -1,0 +1,82 @@
+# Desktop app installers for every OS. Linux (x64, arm64) and Windows (NSIS) are built in Docker with the same
+# image as `npm run desktop:docker:*`; the Windows MSI and macOS need their own OS. Builds are unsigned.
+name: Desktop app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["src/**", "src-tauri/**", "docker/**", "package.json", "package-lock.json", ".github/workflows/desktop.yml"]
+  pull_request:
+    paths: ["src/**", "src-tauri/**", "docker/**", "package.json", "package-lock.json", ".github/workflows/desktop.yml"]
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker:
+    name: ${{ matrix.target }} (Docker)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: windows-x64
+            runner: ubuntu-24.04
+          - target: rust-test
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node scripts/desktop-docker.mjs ${{ matrix.target }}
+      - if: matrix.target != 'rust-test'
+        uses: actions/upload-artifact@v4
+        with:
+          name: formstr-pages-${{ matrix.target }}
+          path: release/${{ matrix.target }}/*
+          if-no-files-found: error
+
+  native:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-universal
+            runner: macos-latest
+            args: --target universal-apple-darwin --bundles app,dmg
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            bundle: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          - name: windows-msi
+            runner: windows-latest
+            args: --bundles msi
+            rust-targets: ""
+            bundle: src-tauri/target/release/bundle/msi/*.msi
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npx tauri build ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: formstr-pages-${{ matrix.name }}
+          path: ${{ matrix.bundle }}
+          if-no-files-found: error

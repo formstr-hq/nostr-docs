@@ -55,6 +55,89 @@ export async function uploadEncryptedBytes(
   };
 }
 
+export interface EncryptedPart {
+  bytes: Uint8Array;
+  mimeType: string;
+  filename: string;
+}
+
+/**
+ * Encrypt several parts and upload them together: one signed authorization
+ * covers them all, so a save costs at most one signer prompt however many
+ * chunks it has. Returns a reference per part, in order.
+ */
+export async function uploadEncryptedMany(
+  servers: string[],
+  parts: EncryptedPart[],
+  authSecret?: Uint8Array,
+): Promise<EncryptedBlobRef[]> {
+  if (parts.length === 0) return [];
+  if (servers.length === 0) {
+    throw new Error("No Blossom server configured");
+  }
+  const [{ encryptFile }, { uploadManyToBlossom }] = await Promise.all([
+    import("../utils/fileEncryption"),
+    import("../blossom/client"),
+  ]);
+  const encrypted = [];
+  for (const part of parts) {
+    const mimeType = part.mimeType || "application/octet-stream";
+    const file = new File([part.bytes as unknown as BlobPart], part.filename, { type: mimeType });
+    encrypted.push({ ...(await encryptFile(file)), part, mimeType });
+  }
+  const urls = await uploadManyToBlossom(
+    servers,
+    encrypted.map((e) => ({ data: e.encryptedData, x: e.x })),
+    authSecret,
+  );
+  return encrypted.map((e, index) => ({
+    src: urls[index],
+    decryptionKey: e.decryptionKey,
+    decryptionNonce: e.decryptionNonce,
+    x: e.x,
+    mimeType: e.mimeType,
+    size: e.part.bytes.byteLength,
+    filename: e.part.filename,
+  }));
+}
+
+/**
+ * The encrypted bytes of a blob: from its own URL, else (when its hash is
+ * known) from any server the user lists, since Blossom addresses blobs by hash.
+ */
+async function downloadBlob(ref: EncryptedBlobRef): Promise<ArrayBuffer> {
+  let firstError: unknown;
+  try {
+    const response = await fetch(ref.src);
+    if (response.ok) return await response.arrayBuffer();
+    firstError = new Error(`HTTP ${response.status}`);
+  } catch (error) {
+    firstError = error;
+  }
+  if (ref.x) {
+    const { knownServers } = await import("../blossom/servers");
+    let origin = "";
+    try {
+      origin = new URL(ref.src).origin;
+    } catch {
+      // not a URL
+    }
+    for (const server of knownServers()) {
+      if (server === origin) continue;
+      try {
+        const response = await fetch(`${server}/${ref.x}`);
+        if (!response.ok) continue;
+        const data = await response.arrayBuffer();
+        const { sha256Hex } = await import("../utils/fileEncryption");
+        if ((await sha256Hex(data)) === ref.x) return data;
+      } catch {
+        // try the next server
+      }
+    }
+  }
+  throw firstError instanceof Error ? firstError : new Error("Couldn't download this file");
+}
+
 /** Fetch and decrypt a Blossom blob into its original bytes. */
 export async function fetchEncryptedBytes(
   ref: EncryptedBlobRef,
@@ -62,9 +145,7 @@ export async function fetchEncryptedBytes(
   if (!ref.src || !ref.decryptionKey || !ref.decryptionNonce) {
     throw new Error("Encrypted blob reference is incomplete");
   }
-  const response = await fetch(ref.src);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const encryptedData = await response.arrayBuffer();
+  const encryptedData = await downloadBlob(ref);
   const decrypted = await decryptFile(
     encryptedData,
     ref.decryptionKey,
