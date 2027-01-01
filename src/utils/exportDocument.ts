@@ -60,6 +60,7 @@ import {
   type BlockStyle,
   type PageLayout,
 } from "../lib/docLayout";
+import { blossomFetch } from "../blossom/request";
 
 /**
  * Trigger a browser download of the given content as a file.
@@ -367,7 +368,7 @@ async function inlineEncryptedImagesForExport(html: string): Promise<string> {
       }
 
       try {
-        const response = await fetch(src);
+        const response = await blossomFetch(src);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
         const encryptedData = await response.arrayBuffer();
@@ -695,7 +696,7 @@ async function htmlToDocxParagraphs(html: string, layout?: PageLayout): Promise<
       if (!blobSrc || !key || !nonce || !mime.startsWith("image/")) return null;
 
       try {
-        const response = await fetch(blobSrc);
+        const response = await blossomFetch(blobSrc);
         if (!response.ok) return null;
 
         const encryptedData = await response.arrayBuffer();
@@ -1253,7 +1254,7 @@ async function imageBytes(attrs: Record<string, unknown>): Promise<{ data: Uint8
         mime: match[1] ?? mime,
       };
     }
-    const response = await fetch(src);
+    const response = await blossomFetch(src);
     if (!response.ok) return null;
     const bytes = await response.arrayBuffer();
     const key = String(attrs.decryptionKey ?? "");

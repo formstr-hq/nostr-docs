@@ -18,6 +18,7 @@ import { publishEvent } from "../nostr/publish";
 import { decryptFile, sha256Hex } from "./fileEncryption";
 import { uploadToBlossom } from "../blossom/client";
 import { makeTag } from "./makeTag";
+import { blossomFetch } from "../blossom/request";
 
 export const KIND_LONGFORM = 30023;
 export const KIND_COMMUNITY_NIP = 30817;
@@ -93,7 +94,7 @@ export async function buildArticleContent({
 
     try {
       if (!src || !key || !nonce) throw new Error("missing key material");
-      const res = await fetch(src);
+      const res = await blossomFetch(src);
       if (!res.ok) throw new Error(`fetch failed (HTTP ${res.status})`);
       const encrypted = await res.arrayBuffer();
       const decrypted = new Uint8Array(await decryptFile(encrypted, key, nonce));

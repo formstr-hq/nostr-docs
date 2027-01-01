@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Box,
@@ -15,6 +15,7 @@ import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import RadioButtonUncheckedIcon from "@mui/icons-material/RadioButtonUnchecked";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import SyncIcon from "@mui/icons-material/Sync";
+import CloudOutlinedIcon from "@mui/icons-material/CloudOutlined";
 import type { Event } from "nostr-tools";
 import {
   checkRelayPresence,
@@ -22,6 +23,7 @@ import {
   relayHost,
 } from "../nostr/relayPresence";
 import { publishEvent } from "../nostr/publish";
+import { blobStorageOf, checkServerHolds, describeHeld, storageNoun, type BlobStorage } from "../lib/blobStorage";
 
 const GREEN = "#34D399";
 const AMBER = "#F59E0B";
@@ -31,16 +33,29 @@ const AMBER = "#F59E0B";
  * on click, which ones. When none do, it shows a warning and offers a
  * re-broadcast. Only meaningful for signed pages — the caller skips device-only
  * (unsigned) documents.
+ *
+ * Pages too big for a relay event keep their content on a Blossom server, and
+ * attached files live there too. Those pages get a cloud mark beside the dots and a
+ * Storage section in the popover; everything is checked when it opens.
  */
 export default function RelayPresenceIndicator({
   event,
   relays,
+  content,
   disabled = false,
 }: {
   event: Event | null;
   relays: string[];
+  /** The event's decrypted content, to show where a big page's content lives. */
+  content?: string | null;
   disabled?: boolean;
 }) {
+  const storage = useMemo(() => blobStorageOf(content), [content]);
+  // server origin -> true (holds every part) / false (missing or unreachable)
+  const [held, setHeld] = useState<Record<string, boolean>>({});
+  const [checkingStorage, setCheckingStorage] = useState(false);
+  const storageMissing = Object.values(held).some((ok) => !ok);
+  useEffect(() => setHeld({}), [storage]);
   const [present, setPresent] = useState<string[] | null>(null);
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const [rebroadcasting, setRebroadcasting] = useState(false);
@@ -72,6 +87,26 @@ export default function RelayPresenceIndicator({
     : missing
     ? "Not on any relay"
     : `On ${present.length} of ${relays.length} relay${relays.length === 1 ? "" : "s"}`;
+  const storageLabel = storage
+    ? storageMissing
+      ? `${storageNoun(storage)} missing on ${storage.servers.map((s) => s.host).join(", ")}`
+      : `${storageNoun(storage)} on ${storage.servers.map((s) => s.host).join(", ")}`
+    : null;
+  const tooltip = storageLabel ? `${label} · ${storageLabel}` : label;
+
+  const checkStorage = async (st: BlobStorage, force = false) => {
+    setCheckingStorage(true);
+    const entries = await Promise.all(
+      st.servers.map(async (s) => [s.server, await checkServerHolds(s, force)] as const),
+    );
+    setHeld(Object.fromEntries(entries));
+    setCheckingStorage(false);
+  };
+
+  const openPopover = (target: HTMLElement) => {
+    setAnchorEl(target);
+    if (storage) void checkStorage(storage);
+  };
 
   const handleRebroadcast = async () => {
     if (!event || rebroadcasting) return;
@@ -92,20 +127,20 @@ export default function RelayPresenceIndicator({
 
   return (
     <>
-      <Tooltip title={label}>
+      <Tooltip title={tooltip}>
         <Box
           role="button"
           tabIndex={0}
-          aria-label={`Relay status: ${label}`}
+          aria-label={`Relay status: ${tooltip}`}
           onClick={(e) => {
             e.stopPropagation();
-            setAnchorEl(e.currentTarget);
+            openPopover(e.currentTarget);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               e.stopPropagation();
-              setAnchorEl(e.currentTarget);
+              openPopover(e.currentTarget);
             }
           }}
           sx={{
@@ -119,6 +154,11 @@ export default function RelayPresenceIndicator({
             "&:hover": { bgcolor: (t) => alpha(t.palette.text.primary, 0.06) },
           }}
         >
+          {storage && (
+            <CloudOutlinedIcon
+              sx={{ fontSize: 14, mr: 0.35, color: storageMissing ? AMBER : "text.secondary" }}
+            />
+          )}
           {checking ? (
             <Box sx={{ display: "inline-flex", gap: 0.3 }}>
               <Box sx={{ width: 5, height: 5, borderRadius: "50%", bgcolor: "text.disabled", opacity: 0.5 }} />
@@ -206,6 +246,55 @@ export default function RelayPresenceIndicator({
               );
             })}
           </Box>
+        )}
+
+        {storage && (
+          <>
+            <Divider sx={{ mb: 1 }} />
+            <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 1 }}>
+              <Typography variant="caption" sx={{ fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: "text.disabled" }}>
+                Storage
+              </Typography>
+              <Chip
+                label="Blossom"
+                size="small"
+                sx={{
+                  height: 18,
+                  fontSize: "0.62rem",
+                  fontWeight: 700,
+                  bgcolor: alpha(storageMissing ? AMBER : GREEN, 0.15),
+                  color: storageMissing ? AMBER : "#0f9d6b",
+                }}
+              />
+            </Box>
+            {storageMissing && (
+              <Alert severity="warning" sx={{ mb: 1, py: 0.25, fontSize: "0.72rem" }}>
+                Some of this page's content or files couldn't be found on their server.
+              </Alert>
+            )}
+            <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25, mb: 1 }}>
+              {storage.servers.map((s) => {
+                const ok = held[s.server];
+                return (
+                  <Box key={s.server} sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
+                    {checkingStorage && ok === undefined ? (
+                      <CircularProgress size={12} sx={{ flexShrink: 0, mx: "1px" }} />
+                    ) : ok === false ? (
+                      <WarningAmberIcon sx={{ fontSize: 14, color: AMBER, flexShrink: 0 }} />
+                    ) : (
+                      <CheckCircleIcon sx={{ fontSize: 14, color: GREEN, flexShrink: 0 }} />
+                    )}
+                    <Typography variant="caption" noWrap sx={{ fontSize: "0.72rem", flex: 1, minWidth: 0 }}>
+                      {s.host}
+                    </Typography>
+                    <Typography variant="caption" noWrap sx={{ fontSize: "0.68rem", color: "text.secondary" }}>
+                      {describeHeld(s)}
+                    </Typography>
+                  </Box>
+                );
+              })}
+            </Box>
+          </>
         )}
 
         {error && (
